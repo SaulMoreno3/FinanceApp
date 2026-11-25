@@ -8,6 +8,7 @@ import ProtectedRoute from "@/components/common/ProtectedRoute";
 import RouteErrorBoundary from "@/components/common/RouteErrorBoundary";
 
 const PlanningPage = lazy(() => import("@/pages/planning/PlanningPage"));
+const GoalsPage = lazy(() => import("@/pages/goals/GoalsPage"));
 const LoginPage = lazy(() => import("@/pages/auth/LoginPage"));
 const SignUpPage = lazy(() => import("@/pages/auth/SignUpPage"));
 const DashboardPage = lazy(() => import("@/pages/dashboard/DashboardPage"));
@@ -99,6 +100,7 @@ const router = createBrowserRouter([
                 ],
               },
               { path: "planning", element: deferred(<PlanningPage />) },
+              { path: "goals", element: deferred(<GoalsPage />) },
               { path: "expenses", element: deferred(<ExpensesPage />) },
               { path: "real-estate", element: deferred(<RealEstatePage />) },
               {

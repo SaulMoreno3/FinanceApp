@@ -1,5 +1,5 @@
 import { LayoutDashboard, PieChart, Landmark, ArrowRightLeft, TrendingUp, LineChart,
- Upload, Banknote, FolderKanban, ReceiptText, CreditCard, WalletCards, Building2 } from 'lucide-react';
+ Upload, Banknote, FolderKanban, ReceiptText, CreditCard, WalletCards, Building2, Target } from 'lucide-react';
 
 export const navigation = [
  {label:'Principal',items:[
@@ -8,6 +8,7 @@ export const navigation = [
   {icon:WalletCards,label:'Cuentas',path:'/banking',description:'Saldos y conexiones bancarias'},
   {icon:LineChart,label:'Inversiones',path:'/portfolio',description:'Cartera y rendimiento'},
   {icon:TrendingUp,label:'Planificación',path:'/planning',description:'Ahorro, previsión y próximos pagos'},
+  {icon:Target,label:'Goals',path:'/goals',description:'Objetivos de ahorro, amortización y progreso mensual'},
  ]},
  {label:'Tus finanzas',items:[
   {icon:Landmark,label:'Patrimonio',path:'/networth',description:'Bienes y patrimonio consolidado'},

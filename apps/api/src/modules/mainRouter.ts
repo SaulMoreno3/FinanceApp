@@ -13,6 +13,7 @@ import realEstateRouter from "./real-estate/real-estate.routes";
 import debtsRouter from './debts/debts.routes';
 import bankSyncRouter from './bank-sync/bank-sync.routes';
 import expensesRouter from './expenses/expenses.routes';
+import goalsRouter from './goals/goals.routes';
 
 import authRouter from './auth/auth.routes';
 
@@ -33,5 +34,6 @@ router.use("/debts", debtsRouter);
 router.use("/real-estate", realEstateRouter);
 router.use("/bank-sync", bankSyncRouter);
 router.use("/expenses", expensesRouter);
+router.use("/goals", goalsRouter);
 
 export default router;

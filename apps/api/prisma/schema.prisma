@@ -50,6 +50,7 @@ enum DebtStatus {
 }
 
 model User {
+  financeGoals         FinanceGoal[]
   id                   String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   email                String                   @unique @db.VarChar(255)
   passwordHash         String                   @map("password_hash") @db.VarChar(255)
@@ -772,6 +773,21 @@ model FinancePlan {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("finance_plans")
+}
+
+model FinanceGoal {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String    @db.Uuid
+  data        Json
+  version     Int       @default(1)
+  completedAt DateTime? @db.Timestamptz(6)
+  completion  Json?
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, completedAt])
+  @@map("finance_goals")
 }
 
 model FinanceMonthClosing {
