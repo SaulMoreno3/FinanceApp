@@ -5,10 +5,11 @@ import { netWorthService } from '../networth/networth.service';
 import { propertySchema } from '../real-estate/real-estate.schema';
 import { propertyReport } from '../real-estate/real-estate.calculations';
 import { planSchema, type Plan } from './planning.schema';
-import { classify, detectSubscriptions, subscriptionChargesToReview, matchesRecurringCharge, expenseAnalysis, forecast, inferVariableMonthlySpend, iso, nextDueDate, ledgerFingerprint, plusDays, round, type Movement, type ForecastEvent } from './planning.calculations';
+import { classify, detectSubscriptions, subscriptionChargesToReview, matchesRecurringCharge, missedSubscriptionCharge, expectedChargeAfterPayment, expenseAnalysis, forecast, inferVariableMonthlySpend, iso, nextDueDate, ledgerFingerprint, plusDays, round, type Movement, type ForecastEvent } from './planning.calculations';
 import { matchesDebtPayment } from '../debts/debt-reconciliation';
 import { FLEXIBLE_FUNDS_OPENING_BALANCE } from '../bank-sync/bank-transfer';
 import { expensesService } from '../expenses/expenses.service';
+import { localDay } from '../expenses/expenses.calculations';
 export class PlanningError extends Error {constructor(public status:number,message:string){super(message);}}
 export class PlanningService {
  async settings(userId:string) {
@@ -32,7 +33,7 @@ export class PlanningService {
  async movements(userId:string,state?:Awaited<ReturnType<typeof expensesService.snapshot>>) {
   return (await expensesService.financialMovements(userId,state)).sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id)) satisfies Movement[];
  }
- async overview(userId:string,month:string,today=iso(new Date())) {
+ async overview(userId:string,month:string,today=localDay(new Date())) {
   const expenseSnapshot=expensesService.snapshot(userId);
   const creditExposure=expenseSnapshot.then(state=>expensesService.creditExposure(userId,state));
   const [settings,state,banks,debts,properties,worth,closures,fxPending,salaryFlags,flexibleFunds,credit]=await Promise.all([
@@ -53,8 +54,21 @@ export class PlanningService {
   const debtTransactionIds=new Set(classified.filter(transaction=>transaction.kind==='EXPENSE'&&debts.some(debt=>debt.schedule.some(payment=>matchesDebtPayment(debt,payment,transaction)))).map(transaction=>transaction.id));
   const inferredVariable=inferVariableMonthlySpend(classified,plan,today,debtTransactionIds);
   const forecastPlan=plan.variableMonthly>0?plan:{...plan,variableMonthly:inferredVariable.amount};
-  const candidates=detectSubscriptions(classified.filter(t=>t.date>=plusDays(today,-800)&&!debtTransactionIds.has(t.id)),plan,today);
-  const subscriptionCharges=subscriptionChargesToReview(classified,plan,today,candidates);
+  const coveredThrough=new Map<string,string>();
+  const updateCoverage=(account:string,date:string)=>{
+   if(date<=today&&date>(coveredThrough.get(account)??''))coveredThrough.set(account,date);
+  };
+  for(const row of classified){
+   if(!row.provisional&&['BANK','CSV','TRUELAYER'].includes(row.source))updateCoverage(row.accountId,row.date);
+  }
+  for(const statement of state.statements.filter(row=>row.valid)){
+   updateCoverage(`card:${statement.cardId}`,statement.endDate);
+  }
+  const billingHistory=classified.filter(t=>t.date>=plusDays(today,-800)&&!debtTransactionIds.has(t.id));
+  const possibleCancellations=detectSubscriptions(billingHistory,plan,today,coveredThrough);
+  const cancellationKeys=new Set(possibleCancellations.map(candidate=>candidate.merchantKey));
+  const candidates=detectSubscriptions(billingHistory,plan,today).filter(candidate=>!cancellationKeys.has(candidate.merchantKey));
+  const subscriptionCharges=subscriptionChargesToReview(classified,plan,today,[...candidates,...possibleCancellations]);
   const flexibleBalance=flexibleFunds._count>0?round(FLEXIBLE_FUNDS_OPENING_BALANCE-Number(flexibleFunds._sum.amount??0)):0;
   const cash=await expensesService.availability(userId,state,plan,today);
   const balance=cash.beforeCommitments;
@@ -87,12 +101,19 @@ export class PlanningService {
   }
   const closings=closures.rows.map(c=>({...c,changed:c.fingerprint!==ledgerFingerprint(rows,plan,c.month)}));
   for(const c of closings.filter(c=>c.changed))issues.push({id:`closing:${c.month}:${ledgerFingerprint(rows,plan,c.month)}`,title:'Cambios después del cierre',detail:`Han cambiado movimientos o clasificaciones de ${c.month}.`,href:'/planning?tab=closing'});
+  const trackedSubscriptions=plan.recurring.filter(r=>r.kind==='SUBSCRIPTION'&&r.merchantKey);
   const recurring=plan.recurring.map(r=>{
-   const matched=classified.filter(t=>t.kind==='EXPENSE'&&t.date<=today&&matchesRecurringCharge(t,r));
+   const matched=classified.filter(t=>t.kind==='EXPENSE'&&t.date<=today&&matchesRecurringCharge(t,r)&&
+    (r.kind!=='SUBSCRIPTION'||!trackedSubscriptions.some(other=>other.id!==r.id&&matchesRecurringCharge(t,other)&&
+       Math.abs(-t.amount-other.amount)<Math.abs(-t.amount-r.amount))));
    const last=matched.at(-1),previous=matched.at(-2);
-   return {...r,nextDueDate:nextDueDate(r,today),lastCharge:last?{date:last.date,amount:Math.abs(last.amount)}:null,priceChange:last&&previous?round(Math.abs(last.amount)-Math.abs(previous.amount)):0};
+   const next=nextDueDate(r,today);
+   const notice=r.kind==='SUBSCRIPTION'&&r.active&&last&&(!r.endDate||r.endDate>=today)
+    ?missedSubscriptionCharge(r.cadence,expectedChargeAfterPayment(r,last.date),today,coveredThrough.get(last.accountId)??null):null;
+   return {...r,nextDueDate:next,lastCharge:last?{date:last.date,amount:Math.abs(last.amount),provisional:last.provisional}:null,
+    priceChange:last&&previous?round(Math.abs(last.amount)-Math.abs(previous.amount)):0,billingNotice:notice};
   });
-  return {...settings,today,fingerprint:ledgerFingerprint(rows,plan,month),analysis,candidates,subscriptionCharges,recurring,liquidity:{balance,creditPending:credit.amount,unknownCreditBalances:credit.unknown,reserve:plan.reserve,available:cash.available,committed:cash.committed,netWorth:worth.totalCurrentNetWorth,invested:worth.sources.portfolio,goods:worth.sources.manualAssets,debt:worth.totalLiabilities,accounts:[...banks.map(b=>({name:b.name,currency:b.currency,balance:b.balance===null?null:Number(b.balance),updatedAt:b.balanceUpdatedAt,calculated:false})),...(flexibleFunds._count>0?[{name:'Flexible Monetary Funds',currency:'EUR',balance:flexibleBalance,updatedAt:null,calculated:true}]:[])],scope:`Bancos y fondo monetario flexible, tras apartar ${credit.amount.toFixed(2)} EUR de crédito pendiente conocido. El disponible también aparta pagos sin tarjeta asociada, débitos posteriores al saldo, compromisos próximos 30 días y la reserva. Pluxee se analiza aparte.`},forecast:{...forecast(balance,forecastPlan,today,extra),assumptions:{variableMonthly:forecastPlan.variableMonthly,variableSource:plan.variableMonthly>0?'PLAN':'HISTORICAL_MEDIAN',variableEvidence:inferredVariable.months,salarySource:salarySuggestion?.schedule&&salarySuggestion.confidence!=='Baja'?'INFERRED_BANK_PAYMENTS':'NONE'}},properties:propertySummaries,
+  return {...settings,today,fingerprint:ledgerFingerprint(rows,plan,month),analysis,candidates,possibleCancellations,subscriptionCharges,recurring,liquidity:{balance,creditPending:credit.amount,unknownCreditBalances:credit.unknown,reserve:plan.reserve,available:cash.available,committed:cash.committed,netWorth:worth.totalCurrentNetWorth,invested:worth.sources.portfolio,goods:worth.sources.manualAssets,debt:worth.totalLiabilities,accounts:[...banks.map(b=>({name:b.name,currency:b.currency,balance:b.balance===null?null:Number(b.balance),updatedAt:b.balanceUpdatedAt,calculated:false})),...(flexibleFunds._count>0?[{name:'Flexible Monetary Funds',currency:'EUR',balance:flexibleBalance,updatedAt:null,calculated:true}]:[])],scope:`Bancos y fondo monetario flexible, tras apartar ${credit.amount.toFixed(2)} EUR de crédito pendiente conocido. El disponible también aparta pagos sin tarjeta asociada, débitos posteriores al saldo, compromisos próximos 30 días y la reserva. Pluxee se analiza aparte.`},forecast:{...forecast(balance,forecastPlan,today,extra),assumptions:{variableMonthly:forecastPlan.variableMonthly,variableSource:plan.variableMonthly>0?'PLAN':'HISTORICAL_MEDIAN',variableEvidence:inferredVariable.months,salarySource:salarySuggestion?.schedule&&salarySuggestion.confidence!=='Baja'?'INFERRED_BANK_PAYMENTS':'NONE'}},properties:propertySummaries,
    issues:issues.map(i=>({...i,acknowledged:plan.acknowledgedIssues.includes(i.id)})),closings,
    coverage:{firstDate:rows[0]?.date??null,lastDate:rows.at(-1)?.date??null,movements:rows.length,pending:rows.filter(t=>t.status.toLowerCase()!=='booked').length},
    salarySuggestion};

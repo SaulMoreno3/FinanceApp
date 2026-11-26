@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { RecurringForm, TransactionForm } from './PlanningForms';
-import { money, dateLabel, cadences, monthlyFactor, type Overview, type Plan, type Recurring, type Movement, type Candidate, type SubscriptionCharge } from './planning.types';
+import { money, dateLabel, cadences, monthlyFactor, type Overview, type Plan, type Recurring, type Movement, type Candidate, type SubscriptionCharge, type RecurringOverview, type BillingNotice } from './planning.types';
 const tabs=[['expenses','Gastos'],['subscriptions','Suscripciones'],['forecast','Previsión y reservas'],['properties','Pisos'],['pending','Pendientes'],['closing','Cierre mensual']];
 function Metric({label,value,hint}:{label:string;value:string;hint?:string}){return <div className="rounded-xl border bg-card p-5"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-2 text-2xl font-semibold tabular-nums tracking-tight">{value}</p>{hint&&<p className="mt-2 text-xs text-muted-foreground">{hint}</p>}</div>;}
 function Empty({children}:{children:ReactNode}){return <p className="rounded-xl border border-dashed px-5 py-10 text-center text-sm text-muted-foreground">{children}</p>;}
@@ -20,6 +20,37 @@ function ChargeEvidence({charge}:{charge:SubscriptionCharge}) {
    {dateLabel(item.date)} · {money(item.amount,charge.currency)}{item.provisional&&' · Provisional'}
   </li>)}</ul>
  </details>;
+}
+function MissingCharge({notice}:{notice:BillingNotice}) {
+ const possibleCancellation=notice.status==='POSSIBLE_CANCELLATION';
+ return <div className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+  <p className="font-medium">{possibleCancellation?'Posible baja':'Historial pendiente de actualizar'}</p>
+  <p>El cobro previsto para el {dateLabel(notice.expectedDate)} aún no figura.
+   {notice.coveredThrough&&` Hay movimientos hasta el ${dateLabel(notice.coveredThrough)}.`}
+  </p>
+ </div>;
+}
+function SubscriptionRecord({record,busy,status,onEdit,onCancel}:{
+ record:RecurringOverview;busy:boolean;status?:string;onEdit:()=>void;onCancel?:()=>void;
+}) {
+ return <div className="flex flex-wrap items-start justify-between gap-4 rounded-xl border p-5">
+  <div>
+   <h4 className="font-medium">{record.name}{status&&<span className="ml-2 text-xs text-muted-foreground">{status}</span>}</h4>
+   <p className="mt-1 text-sm text-muted-foreground">
+    {money(record.amount,record.currency)} · {cadences[record.cadence]}
+    {record.lastCharge&&` · Último cobro ${dateLabel(record.lastCharge.date)}${record.lastCharge.provisional?' (provisional)':''}`}
+   </p>
+   {record.nextDueDate&&<p className="mt-1 text-xs text-muted-foreground">Próximo previsto {dateLabel(record.nextDueDate)}</p>}
+   {record.billingNotice&&<MissingCharge notice={record.billingNotice}/>}
+   {record.priceChange!==0&&<p className="mt-2 text-xs text-muted-foreground">
+    Última variación {record.priceChange>0?'+':''}{money(record.priceChange,record.currency)}
+   </p>}
+  </div>
+  <div className="flex flex-wrap gap-2">
+   <Button variant="outline" size="sm" disabled={busy} onClick={onEdit}>Editar</Button>
+   {onCancel&&<Button variant="ghost" size="sm" disabled={busy} onClick={onCancel}>Confirmar baja</Button>}
+  </div>
+ </div>;
 }
 function Bars({items}:{items:{name:string;amount:number}[]}){const max=Math.max(1,...items.map(i=>i.amount));return <div className="space-y-4">{items.map(i=><div key={i.name}><div className="mb-1 flex justify-between gap-4 text-sm"><span className="min-w-0 truncate" title={i.name}>{i.name}</span><span className="shrink-0 tabular-nums">{money(i.amount)}</span></div><div className="h-1.5 rounded-full bg-muted"><div className="h-1.5 rounded-full bg-primary/70" style={{width:`${i.amount/max*100}%`}}/></div></div>)}{!items.length&&<p className="text-sm text-muted-foreground">Sin gastos registrados.</p>}</div>;}
 const freshRecurring=(today:string):Recurring=>({id:crypto.randomUUID(),name:'',amount:0,currency:'EUR',kind:'SUBSCRIPTION',cadence:'MONTHLY',nextDate:today,endDate:null,active:true,merchantKey:null,notes:''});
@@ -41,10 +72,11 @@ export default function PlanningPage(){
  // eslint-disable-next-line react-hooks/set-state-in-effect -- synchronize reporting month
  void load(controller.signal);return()=>controller.abort();},[load]);
  const save=async(plan:Plan)=>{if(!data)return;setBusy(true);setError(null);setNotice(null);try{await fetchAPI('/planning',{method:'PUT',body:JSON.stringify({version:data.version,plan})});setModal(null);await load();setNotice('Cambios guardados.');}catch(e){setError(e instanceof Error?e.message:'No se pudo guardar.');}finally{setBusy(false);}};
- const saveRecurring=(value:Recurring)=>{const {id,name,amount,currency,kind,cadence,nextDate,endDate,active,merchantKey,notes,salarySchedule}=value;const saved={id,name,amount,currency,kind,cadence,nextDate,endDate,active,merchantKey,notes,...(salarySchedule?{salarySchedule}:{})};if(data)void save({...data.plan,recurring:[...data.plan.recurring.filter(r=>r.id!==value.id),saved]});};
+ const saveRecurring=(value:Recurring)=>{const {id,name,amount,currency,kind,cadence,nextDate,endDate,active,merchantKey,notes,salarySchedule,cancelled}=value;const saved={id,name,amount,currency,kind,cadence,nextDate,endDate,active,merchantKey,notes,...(salarySchedule?{salarySchedule}:{}),...(cancelled&&kind==='SUBSCRIPTION'&&!active?{cancelled:true}:{})};if(data)void save({...data.plan,recurring:[...data.plan.recurring.filter(r=>r.id!==value.id),saved]});};
  const confirm=(c:Candidate)=>setModal({kind:'recurring',value:{...freshRecurring(c.nextDate),name:c.name.slice(0,120),amount:c.amount,currency:c.currency,cadence:c.cadence,merchantKey:c.merchantKey}});
  const closeMonth=async()=>{if(!data)return;setBusy(true);setError(null);try{await fetchAPI('/planning/close',{method:'POST',body:JSON.stringify({month,fingerprint:data.fingerprint})});await load();setNotice('Mes revisado. Se avisará si cambian sus movimientos.');}catch(e){setError(e instanceof Error?e.message:'No se pudo cerrar.');}finally{setBusy(false);}};
  const a=data?.analysis,active=data?.recurring.filter(r=>r.active&&r.kind==='SUBSCRIPTION'&&(!r.endDate||r.endDate>=data.today))??[];
+ const inactive=data?.recurring.filter(r=>r.kind==='SUBSCRIPTION'&&(!r.active||r.endDate&&r.endDate<data.today))??[];
  const monthly=active.filter(r=>r.currency==='EUR').reduce((n,r)=>n+r.amount*monthlyFactor[r.cadence],0);
  const filtered=a?.transactions.filter(t=>[t.description,t.merchantName,t.displayCategory].join(' ').toLowerCase().includes(search.toLowerCase()))??[];
  const historyStart=data?.coverage.firstDate?.slice(0,7);
@@ -76,9 +108,34 @@ export default function PlanningPage(){
     <p className="text-xs text-muted-foreground">Historial disponible: {dateLabel(data.coverage.firstDate)} — {dateLabel(data.coverage.lastDate)}. {a.transfers} traspasos excluidos en este mes. {data.coverage.pending} movimientos pendientes sin contabilizar.{a.otherCurrencies.length>0&&` Sin sumar a EUR: ${a.otherCurrencies.join(', ')}.`}</p>
    </>}
    {tab==='subscriptions'&&<>
-    <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-medium">Tus suscripciones</h3><p className="mt-1 text-sm text-muted-foreground">Detección orientativa a partir de cobros repetidos. Confirma qué quieres seguir.</p></div><Button disabled={busy} onClick={()=>setModal({kind:'recurring',value:freshRecurring(data.today)})}><Plus className="mr-2 h-4 w-4"/>Añadir manualmente</Button></div>
+    <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-medium">Tus suscripciones</h3><p className="mt-1 text-sm text-muted-foreground">La previsión sigue contando las suscripciones activas hasta que confirmes la baja.</p></div><Button disabled={busy} onClick={()=>setModal({kind:'recurring',value:freshRecurring(data.today)})}><Plus className="mr-2 h-4 w-4"/>Añadir manualmente</Button></div>
     <div className="grid gap-3 sm:grid-cols-3"><Metric label="Confirmadas y activas" value={String(active.length)}/><Metric label="Coste mensual equivalente" value={money(monthly)}/><Metric label="Coste anual equivalente" value={money(monthly*12)} hint="EUR; supone mantener los precios actuales"/></div>
-    {data.recurring.filter(r=>r.kind==='SUBSCRIPTION').length===0?<Empty>Aún no has confirmado ninguna suscripción. Revisa las propuestas o añade una manualmente.</Empty>:<div className="space-y-3">{data.recurring.filter(r=>r.kind==='SUBSCRIPTION').map(r=><div key={r.id} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border p-5"><div><h4 className="font-medium">{r.name} {!r.active&&<span className="text-xs text-muted-foreground">· Inactiva</span>}</h4><p className="mt-1 text-sm text-muted-foreground">{money(r.amount,r.currency)} · {cadences[r.cadence]}{r.lastCharge&&` · Último cobro ${dateLabel(r.lastCharge.date)}`}</p><p className="mt-1 text-xs text-muted-foreground">{r.nextDueDate?`Próximo previsto: ${dateLabel(r.nextDueDate)}`:'Sin próximos cobros previstos'}</p>{r.priceChange!==0&&<p className="mt-2 text-sm">Cambio entre los últimos cobros: {r.priceChange>0?'+':''}{money(r.priceChange,r.currency)}. Revisa el importe previsto.</p>}</div><Button variant="outline" size="sm" disabled={busy} onClick={()=>setModal({kind:'recurring',value:r})}>Editar</Button></div>)}</div>}
+    {!active.length?<Empty>Aún no tienes suscripciones activas. Revisa las propuestas o añade una manualmente.</Empty>:
+     <div className="space-y-3">{active.map(r=><SubscriptionRecord key={r.id} record={r} busy={busy}
+      onEdit={()=>setModal({kind:'recurring',value:r})} onCancel={()=>saveRecurring({...r,active:false,cancelled:true})}/>)}</div>}
+    {!!inactive.length&&<Panel title="Bajas e inactivas">
+     {inactive.map(r=><SubscriptionRecord key={r.id} record={r} busy={busy}
+      status={r.cancelled?'Baja confirmada':r.active?'Finalizada':'Inactiva'} onEdit={()=>setModal({kind:'recurring',value:r})}/>)}
+    </Panel>}
+    {!!data.possibleCancellations?.length&&<Panel title="Posibles bajas">
+     {data.possibleCancellations.map(candidate=><div key={candidate.merchantKey} className="border-b pb-4 last:border-0">
+      <div className="flex flex-wrap justify-between gap-3">
+       <div>
+        <h4 className="font-medium">{candidate.name}</h4>
+        <p className="mt-1 text-sm text-muted-foreground">{money(candidate.amount,candidate.currency)} · {cadences[candidate.cadence]}</p>
+        {candidate.billingNotice&&<MissingCharge notice={candidate.billingNotice}/>}
+       </div>
+       <div className="flex flex-wrap items-start gap-2">
+        <Button variant="outline" size="sm" disabled={busy} onClick={()=>confirm(candidate)}>Revisar</Button>
+        <Button variant="ghost" size="sm" disabled={busy} onClick={()=>saveRecurring({
+         ...freshRecurring(candidate.nextDate),name:candidate.name.slice(0,120),amount:candidate.amount,currency:candidate.currency,
+         cadence:candidate.cadence,merchantKey:candidate.merchantKey,active:false,cancelled:true,
+        })}>Confirmar baja</Button>
+       </div>
+      </div>
+      <ChargeEvidence charge={candidate}/>
+     </div>)}
+    </Panel>}
     <Panel title={`Posibles suscripciones · ${data.candidates.length}`}>
      {!data.candidates.length?<Empty>No hay nuevas propuestas con suficiente regularidad. Puedes añadir una aunque todavía no haya historial.</Empty>:data.candidates.map(c=><div key={c.merchantKey} className="border-b pb-5 last:border-0"><div className="flex flex-wrap items-start justify-between gap-3"><div><h4 className="font-medium">{c.name}</h4><p className="mt-1 text-sm text-muted-foreground">{money(c.amount,c.currency)} · {cadences[c.cadence]} · {c.count} cobros · Confianza {c.confidence.toLowerCase()}</p>{c.priceChange!==0&&<p className="mt-1 text-xs">Última variación: {money(c.priceChange,c.currency)}</p>}</div><div className="flex gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={()=>void save({...data.plan,dismissedMerchants:[...data.plan.dismissedMerchants,c.merchantKey]})}>Descartar</Button><Button size="sm" disabled={busy} onClick={()=>confirm(c)}>Revisar y confirmar</Button></div></div><ChargeEvidence charge={c}/></div>)}
      {data.plan.dismissedMerchants.length>0&&<Button variant="ghost" size="sm" disabled={busy} onClick={()=>void save({...data.plan,dismissedMerchants:[]})}>Volver a analizar propuestas descartadas ({data.plan.dismissedMerchants.length})</Button>}

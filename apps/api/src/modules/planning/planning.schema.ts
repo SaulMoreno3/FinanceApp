@@ -8,9 +8,10 @@ export const recurringSchema = z.object({
  currency: z.string().regex(/^[A-Z]{3}$/).default('EUR'),
  kind: z.enum(['SUBSCRIPTION', 'EXPENSE', 'INCOME']), cadence: z.enum(['WEEKLY','MONTHLY','QUARTERLY','YEARLY']),
  nextDate: date, endDate: date.nullable(), active: z.boolean(), merchantKey: z.string().max(300).nullable(),
+ cancelled: z.boolean().optional(),
  notes: z.string().max(500).default(''),
  salarySchedule: z.object({day:z.number().int().min(1).max(31),weekendAdjustment:z.enum(['NONE','PREVIOUS','NEXT']),anchorMonth:monthSchema}).strict().nullable().optional(),
-}).strict().refine(v => !v.endDate || v.endDate >= v.nextDate, 'El fin debe ser posterior al inicio.').refine(v=>!v.salarySchedule||(v.kind==='INCOME'&&v.cadence==='MONTHLY'),'La pauta salarial requiere un ingreso mensual.').refine(v=>!v.salarySchedule||salaryPaymentDate(v.salarySchedule)===v.nextDate,'La primera fecha debe coincidir con la pauta salarial.');
+}).strict().refine(v => !v.endDate || v.endDate >= v.nextDate, 'El fin debe ser posterior al inicio.').refine(v=>!v.cancelled||(v.kind==='SUBSCRIPTION'&&!v.active),'Una baja confirmada solo puede aplicarse a una suscripción inactiva.').refine(v=>!v.salarySchedule||(v.kind==='INCOME'&&v.cadence==='MONTHLY'),'La pauta salarial requiere un ingreso mensual.').refine(v=>!v.salarySchedule||salaryPaymentDate(v.salarySchedule)===v.nextDate,'La primera fecha debe coincidir con la pauta salarial.');
 export const planSchema = z.object({
  reserve: money.default(0), variableMonthly: money.default(0),
  includeDebts: z.boolean().default(true), includeProperties: z.boolean().default(true),

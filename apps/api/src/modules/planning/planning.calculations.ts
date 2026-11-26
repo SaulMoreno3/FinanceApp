@@ -73,10 +73,27 @@ type Charge = ReturnType<typeof classify>[number];
 const chargeEvidence = (t:Charge) => ({id:t.id,date:t.date,amount:round(-t.amount),provisional:t.provisional??false});
 const chargeName = (t:Charge) => t.merchantName||t.description||'Cobro recurrente';
 const explicitlyRecurring = (t:Charge) => t.displayCategory==='Suscripciones'||/\b(plan fee|membership|subscription|suscripci[oó]n)\b/i.test(chargeName(t));
+const graceDays = {WEEKLY:3, MONTHLY:7, QUARTERLY:14, YEARLY:30};
+
+export function expectedChargeAfterPayment(recurring:Recurring,lastChargeDate:string) {
+ // An early payment can cover the immediately following cycle.
+ return nextDueDate(recurring,plusDays(lastChargeDate,cadenceTolerance[recurring.cadence]));
+}
+
+export function missedSubscriptionCharge(cadence:Recurring['cadence'],expectedDate:string|null,today:string,coveredThrough:string|null) {
+ if(!expectedDate)return null;
+ const reviewDate=plusDays(expectedDate,graceDays[cadence]);
+ if(today<reviewDate)return null;
+ return {
+  status:coveredThrough&&coveredThrough>=reviewDate?'POSSIBLE_CANCELLATION' as const:'INCOMPLETE_HISTORY' as const,
+  expectedDate,
+  coveredThrough,
+ };
+}
 
 function subscriptionGroups(rows:Charge[],plan:Plan,today:string) {
  const blocked=new Set(plan.dismissedMerchants.filter(key=>!key.includes('|price=')).map(subscriptionMerchantKey));
- const alreadyTracked=plan.recurring.filter(r=>r.active&&r.merchantKey&&(!r.endDate||r.endDate>=today));
+ const alreadyTracked=plan.recurring.filter(r=>r.merchantKey&&(r.kind==='SUBSCRIPTION'||r.active&&(!r.endDate||r.endDate>=today)));
  const dismissedPrices=new Map<string,number[]>();
  for(const key of plan.dismissedMerchants){
   const price=key.match(/\|price=(\d+)$/);
@@ -98,7 +115,7 @@ function subscriptionGroups(rows:Charge[],plan:Plan,today:string) {
  return groups;
 }
 
-export function detectSubscriptions(rows:Charge[],plan:Plan,today:string) {
+export function detectSubscriptions(rows:Charge[],plan:Plan,today:string,overdueCoverage?:ReadonlyMap<string,string>) {
  const todayTime=Date.parse(today);
  return [...subscriptionGroups(rows,plan,today)].flatMap(([merchantKey,items])=>{
   const sorted=items.sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
@@ -109,7 +126,8 @@ export function detectSubscriptions(rows:Charge[],plan:Plan,today:string) {
    // Another amount can be a separate charge. Two similar charges on the same day are ambiguous.
    if(comparable[0]!==latest||comparable[1]?.date===latest.date)return [];
    return cadences.flatMap(cadence=>{
-    if(age>cadenceDays[cadence]*1.7)return [];
+    const maxAge=overdueCoverage?Math.max(180,cadenceDays[cadence]*1.7):cadenceDays[cadence]*1.7;
+    if(age>maxAge)return [];
     const recent=[latest];
     for(let i=1;i<comparable.length;i++){
      const prior=comparable[i];
@@ -123,12 +141,16 @@ export function detectSubscriptions(rows:Charge[],plan:Plan,today:string) {
       recent.every(t=>explicitlyRecurring(t)&&!t.provisional&&round(-t.amount)===amount);
     const annualSubscription=cadence==='YEARLY'&&recent.every(explicitlyRecurring);
     if(!stable||recent.length<(annualSubscription||tentative?2:3))return [];
-    let nextDate=occurrence(latest.date,cadence,1);
-    if(nextDate<=today)nextDate=occurrence(latest.date,cadence,2);
+    const expectedDate=occurrence(latest.date,cadence,1);
+    const billingNotice=overdueCoverage?missedSubscriptionCharge(cadence,expectedDate,today,overdueCoverage.get(latest.accountId)??null):null;
+    if(overdueCoverage&&(billingNotice?.status!=='POSSIBLE_CANCELLATION'||tentative||recent.filter(t=>!t.provisional&&explicitlyRecurring(t)).length<(annualSubscription?2:3)))return [];
+    let offset=1;
+    let nextDate=expectedDate;
+    while(nextDate<=today)nextDate=occurrence(latest.date,cadence,++offset);
     return [{merchantKey:subscriptionPriceKey(merchantKey,amount),name:chargeName(latest),currency:latest.currency,amount,cadence,nextDate,
      count:recent.length,confidence:tentative?'Baja':recent.length>=4&&!recent[0].provisional?'Alta':'Media',
      lastDate:latest.date,previousAmount:amounts[1],priceChange:round(amount-amounts[1]),
-     evidence:recent.slice(0,6).reverse().map(chargeEvidence)}];
+     evidence:recent.slice(0,6).reverse().map(chargeEvidence),billingNotice}];
    });
   });
   const distinct:typeof matches=[];
@@ -182,7 +204,7 @@ export function expenseAnalysis(rows:ReturnType<typeof classify>,month:string,to
 export function inferVariableMonthlySpend(rows:ReturnType<typeof classify>,plan:Plan,today:string,excludedIds=new Set<string>()) {
  const anchor=new Date(today+'T00:00:00Z'),months:string[]=[];
  for(let offset=3;offset>=1;offset--){const d=new Date(Date.UTC(anchor.getUTCFullYear(),anchor.getUTCMonth()-offset,1));months.push(iso(d).slice(0,7));}
- const recurring=plan.recurring.filter(r=>r.active&&r.kind!=='INCOME'&&r.currency==='EUR'&&r.merchantKey);
+ const recurring=plan.recurring.filter(r=>r.currency==='EUR'&&r.merchantKey&&(r.kind==='SUBSCRIPTION'||r.active&&r.kind==='EXPENSE'));
  const totals=months.map(month=>round(rows.filter(t=>t.kind==='EXPENSE'&&t.currency==='EUR'&&t.date.startsWith(month)&&!excludedIds.has(t.id)&&!recurring.some(r=>matchesRecurringCharge(t,r))).reduce((sum,t)=>sum-t.amount,0)));
  return {amount:round(median(totals)),months:months.map((month,index)=>({month,amount:totals[index]}))};
 }

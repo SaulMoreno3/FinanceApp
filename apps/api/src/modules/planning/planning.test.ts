@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { planSchema, recurringSchema } from './planning.schema';
-import { classify, detectSubscriptions, subscriptionChargesToReview, matchesRecurringCharge, expenseAnalysis, forecast, inferVariableMonthlySpend, ledgerFingerprint, nextDueDate, occurrence, merchantKey, type Movement } from './planning.calculations';
+import { classify, detectSubscriptions, subscriptionChargesToReview, matchesRecurringCharge, missedSubscriptionCharge, expectedChargeAfterPayment, expenseAnalysis, forecast, inferVariableMonthlySpend, ledgerFingerprint, nextDueDate, occurrence, merchantKey, type Movement } from './planning.calculations';
 const empty=()=>planSchema.parse({});
 const movement=(date:string,amount=-10,more:Partial<Movement>={}):Movement=>({id:randomUUID(),accountId:'one',date,amount,currency:'EUR',description:'Video service',merchantName:'Video service',category:'Entertainment',status:'booked',...more});
 const regular=()=>['2026-06-05','2026-07-05','2026-08-05','2026-09-05'].map(d=>movement(d));
@@ -61,6 +61,30 @@ test('two stable statement charges stay tentative and duplicate charges and repa
  assert.equal(detectSubscriptions(classify(repayments,plan),plan,'2026-09-09').length,0);
  const coincidental=['2025-09-09','2026-09-09'].map(date=>movement(date,-20,{merchantName:'Restaurante',category:'Restaurantes'}));
  assert.equal(detectSubscriptions(classify(coincidental,plan),plan,'2026-09-09').length,0);
+});
+test('reports possible lapses only when recent movements cover the expected date and grace period',()=>{
+ const plan=empty(),rows=classify(regular().map(row=>({...row,category:'Suscripciones'})),plan);
+ const due='2026-10-05';
+ assert.equal(missedSubscriptionCharge('MONTHLY',due,'2026-10-11','2026-10-11'),null);
+ assert.equal(missedSubscriptionCharge('MONTHLY',due,'2026-10-20','2026-10-10')?.status,'INCOMPLETE_HISTORY');
+ assert.equal(detectSubscriptions(rows,plan,'2026-10-20',new Map([['one','2026-10-10'],['other','2026-10-20']])).length,0);
+ const missed=detectSubscriptions(rows,plan,'2026-10-20',new Map([['one','2026-10-20']]));
+ assert.equal(missed.length,1);
+ assert.deepEqual(missed[0].billingNotice,{status:'POSSIBLE_CANCELLATION',expectedDate:due,coveredThrough:'2026-10-20'});
+ assert.equal(missed[0].nextDate,'2026-11-05');
+});
+test('an early payment covers the scheduled cycle and a confirmed cancellation stays out of the forecast',()=>{
+ const plan=empty();
+ const subscription=recurringSchema.parse({id:randomUUID(),name:'Video service',amount:10,kind:'SUBSCRIPTION',cadence:'MONTHLY',
+  nextDate:'2026-09-02',endDate:null,active:true,merchantKey:'EUR:video service'});
+ assert.equal(expectedChargeAfterPayment(subscription,'2026-11-01'),'2026-12-02');
+ assert.equal(recurringSchema.safeParse({...subscription,cancelled:true}).success,false);
+ plan.recurring=[recurringSchema.parse({...subscription,active:false,cancelled:true})];
+ const charges=classify(regular(),plan);
+ assert.equal(forecast(500,plan,'2026-09-09',[]).events.length,0);
+ assert.equal(inferVariableMonthlySpend(charges,plan,'2026-09-09').amount,0);
+ assert.equal(expenseAnalysis(charges,'2026-09','2026-09-09').spent,10);
+ assert.equal(detectSubscriptions(charges,plan,'2026-10-20',new Map([['one','2026-10-20']])).length,0);
 });
 test('preserves ambiguous transfer candidates, pairs matching own-account transfers and respects manual overrides',()=>{
  const outgoing=movement('2026-09-01',-100,{category:'TRANSFER'}),incoming=movement('2026-09-02',100,{accountId:'two'}),p=empty();

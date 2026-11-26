@@ -100,7 +100,8 @@ export const goalsService = {
             if (row.kind === 'EXPENSE' && debts.some(debt => debt.schedule.some(payment => matchesDebtPayment(debt,payment,row)))) debtIds.add(row.id);
         }
         const recurring = plan.recurring.filter(record => record.active && record.currency==='EUR');
-        const recurringExpenses = recurring.filter(record => record.kind!=='INCOME' && record.merchantKey);
+        const recurringExpenses = plan.recurring.filter(record => record.currency==='EUR' && record.merchantKey &&
+            (record.kind==='SUBSCRIPTION' || record.active && record.kind==='EXPENSE'));
         const recurringIds = new Set(rows.filter(row => row.kind==='EXPENSE' && recurringExpenses.some(record => matchesRecurringCharge(row,record))).map(row => row.id));
         const salaryRecurring = (record: typeof recurring[number]) => record.kind==='INCOME' &&
             (Boolean(record.merchantKey && record.merchantKey===salary?.merchantKey) || Boolean(record.salarySchedule) || /\b(n[oó]mina|salary|payroll)\b/i.test(record.name));
