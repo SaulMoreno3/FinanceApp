@@ -12,7 +12,7 @@ const receipt = (id:string,date:string,amount:number,details:Partial<GoalMovemen
 });
 const inputs = (today:string,rows:GoalMovement[]) => ({
     today, rows, target, openingCash:1000, salaryIds:new Set<string>(), otherIncomeIds:new Set<string>(),
-    debtIds:new Set<string>(), recurringKeys:new Set<string>(), meta:new Map<string,{comment:string|null}>(), events:[],
+    debtIds:new Set<string>(), recurringIds:new Set<string>(), meta:new Map<string,{comment:string|null}>(), events:[],
     inferredSalary:null,
 });
 

@@ -1,14 +1,18 @@
 import { isNonSpendingTransfer } from '../bank-sync/bank-transfer';
 import { salaryPaymentDate } from './salary-detection';
 import { createHash } from 'node:crypto';
+import { isCardRepayment } from '../expenses/expenses.calculations';
 import type { Plan, Recurring } from './planning.schema';
-export interface Movement {id:string;accountId:string;date:string;amount:number;currency:string;description:string|null;merchantName:string|null;category:string|null;status:string;expenseKind?:'EXPENSE'|'TRANSFER'}
+export interface Movement {id:string;accountId:string;date:string;amount:number;currency:string;description:string|null;merchantName:string|null;category:string|null;status:string;expenseKind?:'EXPENSE'|'TRANSFER';provisional?:boolean}
 export const round = (n:number) => Math.round((n+Number.EPSILON)*100)/100;
 export const iso = (d:Date) => d.toISOString().slice(0,10);
 export const plusDays = (day:string,n:number) => iso(new Date(Date.parse(day+'T00:00:00Z')+n*86400000));
 export const merchantKey = (t:Movement) => `${t.currency}:${(t.merchantName || t.description || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\b\d{4}[-/]\d{2}[-/]\d{2}\b/g,'').replace(/\b\d{5,}\b/g,'').replace(/[^a-z0-9]+/g,' ').trim().slice(0,280)}`;
 const median = (a:number[]) => {const s=[...a].sort((a,b)=>a-b);return s.length%2?s[(s.length-1)/2]:(s[s.length/2-1]+s[s.length/2])/2;};
 export const cadenceDays = {WEEKLY:7,MONTHLY:30.4375,QUARTERLY:91.3125,YEARLY:365.25};
+const cadenceTolerance = {WEEKLY:1,MONTHLY:5,QUARTERLY:10,YEARLY:20};
+const cadences = Object.keys(cadenceDays) as Recurring['cadence'][];
+const dayMs = 86_400_000;
 export function occurrence(anchor:string,cadence:Recurring['cadence'],index:number) {
  if(cadence==='WEEKLY')return plusDays(anchor,index*7);
  const d=new Date(anchor+'T00:00:00Z');const months={MONTHLY:1,QUARTERLY:3,YEARLY:12}[cadence]*index;
@@ -26,8 +30,18 @@ export function classify<T extends Movement>(rows:T[],plan:Plan) {
  const inferred=new Set<string>();
  // Pair only explicit transfer-like records across owned accounts. Ambiguous pairs stay visible.
  const transferText=(t:Movement)=>/transfer|traspaso|fondos monetarios|top.?up|cash withdrawal|withdrawal|retirada|cash deposit/i.test([t.category,t.description].join(' '));
+ const deposits=new Map<string,T[]>();
+ for(const row of booked){
+  if(row.amount<=0)continue;
+  const key=`${row.currency}:${Math.round(row.amount*100)}`;
+  const matches=deposits.get(key);
+  if(matches)matches.push(row);
+  else deposits.set(key,[row]);
+ }
  for(const row of booked.filter(t=>t.amount<0&&transferText(t))){
-  const matches=booked.filter(t=>t.amount>0&&t.accountId!==row.accountId&&t.currency===row.currency&&Math.abs(t.amount+row.amount)<.005&&Math.abs(Date.parse(t.date)-Date.parse(row.date))<=2*86400000&&!inferred.has(t.id));
+  const cent=Math.round(-row.amount*100),date=Date.parse(row.date);
+  const matches=[cent-1,cent,cent+1].flatMap(amount=>deposits.get(`${row.currency}:${amount}`)??[])
+   .filter(t=>t.accountId!==row.accountId&&Math.abs(t.amount+row.amount)<.005&&Math.abs(Date.parse(t.date)-date)<=2*dayMs&&!inferred.has(t.id));
   if(matches.length===1){inferred.add(row.id);inferred.add(matches[0].id);}
  }
  return booked.map(t=>{
@@ -37,32 +51,105 @@ export function classify<T extends Movement>(rows:T[],plan:Plan) {
   return {...t,kind,merchantKey:merchantKey(t),displayCategory:override?.category||t.category||'Sin categoría'};
  });
 }
-export function detectSubscriptions(rows:ReturnType<typeof classify>,plan:Plan,today:string) {
- const groups=new Map<string,typeof rows>();
- for(const t of rows.filter(t=>t.kind==='EXPENSE'&&t.amount<0&&t.date<=today)){
-  if(t.merchantKey.length<6||/transfer|traspaso|withdrawal|retirada|fondos monetarios/i.test([t.description,t.category].join(' ')))continue;
-  groups.set(t.merchantKey,[...(groups.get(t.merchantKey)??[]),t]);
+
+export function subscriptionMerchantKey(key:string) {
+ return key.replace(/\|price=\d+$/, '')
+  .replace(/:netflix(?: com| international b v)?$/, ':netflix international b v')
+  .replace(/:openai chatgpt subscr$/, ':chatgpt');
+}
+
+const comparablePrice = (a:number,b:number) => Math.abs(a-b)<=Math.max(.5,Math.min(a,b)*.25);
+const transferCharge = (t:Movement) => /^(?:to|from|bizum)\s|transfer|traspaso|withdrawal|retirada|fondos monetarios/i.test([t.description,t.category].join(' '));
+const subscriptionPriceKey = (merchant:string,amount:number) => `${merchant}|price=${Math.round(amount*100)}`;
+
+export function matchesRecurringCharge(t:Movement & {merchantKey:string}, recurring:Recurring) {
+ if(!recurring.merchantKey)return false;
+ if(recurring.kind!=='SUBSCRIPTION')return t.merchantKey===recurring.merchantKey;
+ if(t.amount>=0||subscriptionMerchantKey(t.merchantKey)!==subscriptionMerchantKey(recurring.merchantKey))return false;
+ return transferCharge(t) ? round(-t.amount)===recurring.amount : comparablePrice(-t.amount,recurring.amount);
+}
+
+type Charge = ReturnType<typeof classify>[number];
+const chargeEvidence = (t:Charge) => ({id:t.id,date:t.date,amount:round(-t.amount),provisional:t.provisional??false});
+const chargeName = (t:Charge) => t.merchantName||t.description||'Cobro recurrente';
+const explicitlyRecurring = (t:Charge) => t.displayCategory==='Suscripciones'||/\b(plan fee|membership|subscription|suscripci[oó]n)\b/i.test(chargeName(t));
+
+function subscriptionGroups(rows:Charge[],plan:Plan,today:string) {
+ const blocked=new Set(plan.dismissedMerchants.filter(key=>!key.includes('|price=')).map(subscriptionMerchantKey));
+ const alreadyTracked=plan.recurring.filter(r=>r.active&&r.merchantKey&&(!r.endDate||r.endDate>=today));
+ const dismissedPrices=new Map<string,number[]>();
+ for(const key of plan.dismissedMerchants){
+  const price=key.match(/\|price=(\d+)$/);
+  if(!price)continue;
+  const merchant=subscriptionMerchantKey(key);
+  dismissedPrices.set(merchant,[...(dismissedPrices.get(merchant)??[]),Number(price[1])/100]);
  }
- return [...groups.entries()].flatMap(([key,items])=>{
-  if(plan.dismissedMerchants.includes(key)||plan.recurring.some(r=>r.merchantKey===key&&r.active))return [];
-  const sorted=[...items].sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id));
-  // Several charges on the same day are ambiguous, not a recurring subscription.
-  if(new Set(sorted.map(t=>t.date)).size!==sorted.length||sorted.length<2)return [];
-  const gaps=sorted.slice(1).map((t,i)=>(Date.parse(t.date)-Date.parse(sorted[i].date))/86400000);
-  const gap=median(gaps);
-  const cadence=(Object.keys(cadenceDays) as Recurring['cadence'][]).find(c=>Math.abs(gap-cadenceDays[c])<=({WEEKLY:1,MONTHLY:5,QUARTERLY:10,YEARLY:20}[c]));
-  if(!cadence||sorted.length<(cadence==='YEARLY'?2:3))return [];
-  const tolerance={WEEKLY:1,MONTHLY:5,QUARTERLY:10,YEARLY:20}[cadence];
-  if(gaps.some(g=>Math.abs(g-cadenceDays[cadence])>tolerance))return [];
-  const amounts=sorted.map(t=>Math.abs(t.amount)),typical=median(amounts),latest=sorted.at(-1)!;
-  const stable=amounts.filter(a=>Math.abs(a-typical)<=Math.max(.5,typical*.15)).length/amounts.length>=.75;
-  if(!stable)return [];
-  let nextDate=occurrence(latest.date,cadence,1);
-  if(Date.parse(today)-Date.parse(latest.date)>cadenceDays[cadence]*1.7*86400000)return [];
-  if(nextDate<=today)nextDate=occurrence(latest.date,cadence,2);
-  return [{merchantKey:key,name:latest.merchantName||latest.description||'Cobro recurrente',currency:latest.currency,amount:round(Math.abs(latest.amount)),cadence,nextDate,
-   count:sorted.length,confidence:sorted.length>=4?'Alta':'Media',lastDate:latest.date,previousAmount:round(amounts.at(-2)!),priceChange:round(amounts.at(-1)!-amounts.at(-2)!),evidence:sorted.slice(-6).map(t=>({id:t.id,date:t.date,amount:round(Math.abs(t.amount))}))}];
- }).sort((a,b)=>b.amount*365/cadenceDays[b.cadence]-a.amount*365/cadenceDays[a.cadence]);
+ const groups=new Map<string,Charge[]>();
+ for(const row of rows){
+  if(row.kind!=='EXPENSE'||row.amount>=0||row.date>today||row.merchantKey.length<6)continue;
+  const key=subscriptionMerchantKey(row.merchantKey);
+  if(blocked.has(key)||/^(préstamos|impuestos|tasas y trámites|gasolineras|combustible)$/i.test(row.displayCategory)||isCardRepayment(row.description??''))continue;
+  if(transferCharge(row)&&row.displayCategory!=='Suscripciones')continue;
+  if(alreadyTracked.some(r=>matchesRecurringCharge(row,r))||dismissedPrices.get(key)?.some(price=>comparablePrice(-row.amount,price)))continue;
+  const group=groups.get(key);
+  if(group)group.push(row);
+  else groups.set(key,[row]);
+ }
+ return groups;
+}
+
+export function detectSubscriptions(rows:Charge[],plan:Plan,today:string) {
+ const todayTime=Date.parse(today);
+ return [...subscriptionGroups(rows,plan,today)].flatMap(([merchantKey,items])=>{
+  const sorted=items.sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
+  const matches=sorted.flatMap(latest=>{
+   const amount=round(-latest.amount),age=(todayTime-Date.parse(latest.date))/dayMs;
+   if(age>cadenceDays.YEARLY*1.7)return [];
+   const comparable=sorted.filter(t=>comparablePrice(-t.amount,amount));
+   // Another amount can be a separate charge. Two similar charges on the same day are ambiguous.
+   if(comparable[0]!==latest||comparable[1]?.date===latest.date)return [];
+   return cadences.flatMap(cadence=>{
+    if(age>cadenceDays[cadence]*1.7)return [];
+    const recent=[latest];
+    for(let i=1;i<comparable.length;i++){
+     const prior=comparable[i];
+     const gap=(Date.parse(recent.at(-1)!.date)-Date.parse(prior.date))/dayMs;
+     if(Math.abs(gap-cadenceDays[cadence])>cadenceTolerance[cadence]||comparable[i+1]?.date===prior.date)break;
+     recent.push(prior);
+    }
+    const amounts=recent.map(t=>round(-t.amount)),typical=median(amounts);
+    const stable=amounts.filter(n=>Math.abs(n-typical)<=Math.max(.5,typical*.15)).length/recent.length>=.75;
+    const tentative=recent.length===2&&cadence==='MONTHLY'&&
+      recent.every(t=>explicitlyRecurring(t)&&!t.provisional&&round(-t.amount)===amount);
+    const annualSubscription=cadence==='YEARLY'&&recent.every(explicitlyRecurring);
+    if(!stable||recent.length<(annualSubscription||tentative?2:3))return [];
+    let nextDate=occurrence(latest.date,cadence,1);
+    if(nextDate<=today)nextDate=occurrence(latest.date,cadence,2);
+    return [{merchantKey:subscriptionPriceKey(merchantKey,amount),name:chargeName(latest),currency:latest.currency,amount,cadence,nextDate,
+     count:recent.length,confidence:tentative?'Baja':recent.length>=4&&!recent[0].provisional?'Alta':'Media',
+     lastDate:latest.date,previousAmount:amounts[1],priceChange:round(amount-amounts[1]),
+     evidence:recent.slice(0,6).reverse().map(chargeEvidence)}];
+   });
+  });
+  const distinct:typeof matches=[];
+  for(const match of matches.sort((a,b)=>b.count-a.count||b.lastDate.localeCompare(a.lastDate)||cadenceDays[a.cadence]-cadenceDays[b.cadence])){
+   if(!distinct.some(known=>comparablePrice(known.amount,match.amount)||known.evidence.some(a=>match.evidence.some(b=>b.id===a.id))))distinct.push(match);
+  }
+  return distinct;
+ }).sort((a,b)=>b.amount/cadenceDays[b.cadence]-a.amount/cadenceDays[a.cadence]);
+}
+
+export function subscriptionChargesToReview(rows:Charge[],plan:Plan,today:string,detected:{merchantKey:string;amount:number}[]) {
+ const since=plusDays(today,-120);
+ return [...subscriptionGroups(rows,plan,today)].flatMap(([merchantKey,items])=>{
+  const detectedPrices=detected.filter(candidate=>subscriptionMerchantKey(candidate.merchantKey)===merchantKey);
+  const charges=items.filter(t=>t.displayCategory==='Suscripciones'&&t.date>=since&&!detectedPrices.some(candidate=>comparablePrice(-t.amount,candidate.amount)))
+   .sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
+  const latest=charges[0];
+  if(!latest)return [];
+  return [{merchantKey:subscriptionPriceKey(merchantKey,-latest.amount),name:chargeName(latest),currency:latest.currency,amount:round(-latest.amount),
+   count:charges.length,lastDate:latest.date,evidence:charges.slice(0,6).reverse().map(chargeEvidence)}];
+ }).sort((a,b)=>b.lastDate.localeCompare(a.lastDate)||a.name.localeCompare(b.name));
 }
 export function expenseAnalysis(rows:ReturnType<typeof classify>,month:string,today:string) {
  const selected=rows.filter(t=>t.date.startsWith(month)&&t.date<=today);
@@ -81,7 +168,13 @@ export function expenseAnalysis(rows:ReturnType<typeof classify>,month:string,to
  const prior=new Date(month+'-01T00:00:00Z');prior.setUTCMonth(prior.getUTCMonth()-1);const previousMonth=iso(prior).slice(0,7);
  const day=month===today.slice(0,7)?Number(today.slice(8)):31;
  const previous=round(rows.filter(t=>t.currency==='EUR'&&t.kind==='EXPENSE'&&t.date.startsWith(previousMonth)&&Number(t.date.slice(8))<=day).reduce((n,t)=>n-t.amount,0));
- const duplicates=selected.filter((t,i)=>selected.slice(0,i).some(p=>p.accountId===t.accountId&&p.date===t.date&&p.amount===t.amount&&p.currency===t.currency&&p.merchantKey===t.merchantKey));
+ const seen=new Set<string>();
+ const duplicates=selected.filter(t=>{
+  const key=JSON.stringify([t.accountId,t.date,t.amount,t.currency,t.merchantKey]);
+  if(seen.has(key))return true;
+  seen.add(key);
+  return false;
+ });
  return {month,income,spent,saved:round(income-spent),savingRate:income>0?round((income-spent)/income*100):null,previous,change:previous>0?round((spent/previous-1)*100):null,categories:group(t=>t.displayCategory),merchants:group(t=>t.merchantName||t.description||'Sin comercio').slice(0,12),history,
   otherCurrencies:[...new Set(selected.filter(t=>t.currency!=='EUR').map(t=>t.currency))],transfers:euros.filter(t=>t.kind==='TRANSFER').length,duplicates:duplicates.map(t=>t.id),
   transactions:[...selected].sort((a,b)=>b.date.localeCompare(a.date))};
@@ -89,8 +182,8 @@ export function expenseAnalysis(rows:ReturnType<typeof classify>,month:string,to
 export function inferVariableMonthlySpend(rows:ReturnType<typeof classify>,plan:Plan,today:string,excludedIds=new Set<string>()) {
  const anchor=new Date(today+'T00:00:00Z'),months:string[]=[];
  for(let offset=3;offset>=1;offset--){const d=new Date(Date.UTC(anchor.getUTCFullYear(),anchor.getUTCMonth()-offset,1));months.push(iso(d).slice(0,7));}
- const recurringKeys=new Set(plan.recurring.filter(r=>r.active&&r.kind!=='INCOME'&&r.currency==='EUR'&&r.merchantKey).map(r=>r.merchantKey));
- const totals=months.map(month=>round(rows.filter(t=>t.kind==='EXPENSE'&&t.currency==='EUR'&&t.date.startsWith(month)&&!excludedIds.has(t.id)&&!recurringKeys.has(t.merchantKey)).reduce((sum,t)=>sum-t.amount,0)));
+ const recurring=plan.recurring.filter(r=>r.active&&r.kind!=='INCOME'&&r.currency==='EUR'&&r.merchantKey);
+ const totals=months.map(month=>round(rows.filter(t=>t.kind==='EXPENSE'&&t.currency==='EUR'&&t.date.startsWith(month)&&!excludedIds.has(t.id)&&!recurring.some(r=>matchesRecurringCharge(t,r))).reduce((sum,t)=>sum-t.amount,0)));
  return {amount:round(median(totals)),months:months.map((month,index)=>({month,amount:totals[index]}))};
 }
 export interface ForecastEvent {date:string;name:string;amount:number;source:string}

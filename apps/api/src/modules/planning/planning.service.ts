@@ -5,7 +5,7 @@ import { netWorthService } from '../networth/networth.service';
 import { propertySchema } from '../real-estate/real-estate.schema';
 import { propertyReport } from '../real-estate/real-estate.calculations';
 import { planSchema, type Plan } from './planning.schema';
-import { classify, detectSubscriptions, expenseAnalysis, forecast, inferVariableMonthlySpend, iso, nextDueDate, ledgerFingerprint, plusDays, round, type Movement, type ForecastEvent } from './planning.calculations';
+import { classify, detectSubscriptions, subscriptionChargesToReview, matchesRecurringCharge, expenseAnalysis, forecast, inferVariableMonthlySpend, iso, nextDueDate, ledgerFingerprint, plusDays, round, type Movement, type ForecastEvent } from './planning.calculations';
 import { matchesDebtPayment } from '../debts/debt-reconciliation';
 import { FLEXIBLE_FUNDS_OPENING_BALANCE } from '../bank-sync/bank-transfer';
 import { expensesService } from '../expenses/expenses.service';
@@ -29,30 +29,34 @@ export class PlanningService {
   if(!result.rowCount)throw new PlanningError(409,'La planificación ha cambiado en otra pestaña. Recarga antes de guardar.');
   return {plan,version:result.rows[0].version};
  }
- async movements(userId:string) {
-  return (await expensesService.financialMovements(userId)).sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id)) satisfies Movement[];
+ async movements(userId:string,state?:Awaited<ReturnType<typeof expensesService.snapshot>>) {
+  return (await expensesService.financialMovements(userId,state)).sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id)) satisfies Movement[];
  }
  async overview(userId:string,month:string,today=iso(new Date())) {
-  const [settings,rows,banks,debts,properties,worth,closures,fxPending,salaryFlags,flexibleFunds,credit]=await Promise.all([
-   this.settings(userId),this.movements(userId),
+  const expenseSnapshot=expensesService.snapshot(userId);
+  const creditExposure=expenseSnapshot.then(state=>expensesService.creditExposure(userId,state));
+  const [settings,state,banks,debts,properties,worth,closures,fxPending,salaryFlags,flexibleFunds,credit]=await Promise.all([
+   this.settings(userId),expenseSnapshot,
    prisma.bankAccount.findMany({where:{userId},select:{id:true,name:true,balance:true,currency:true,balanceUpdatedAt:true}}),
    prisma.debt.findMany({where:{userId,status:'ACTIVE'},select:{id:true,name:true,lender:true,assetName:true,currency:true,paidPayments:true,currentBalance:true,schedule:{orderBy:{installment:'asc'}}}}),
    prisma.realEstateProperty.findMany({where:{userId},select:{id:true,data:true}}),
-   netWorthService.getSummary(userId),
+   netWorthService.getSummary(userId,creditExposure),
    pool.query('SELECT month,snapshot,fingerprint,"reviewedAt" FROM finance_month_closings WHERE "userId"=$1 ORDER BY month DESC',[userId]),
    prisma.stockTrade.findMany({where:{userId,currency:{not:'EUR'},eurValue:null,eurCost:null,conversionRate:null},select:{id:true,symbol:true,date:true},take:100}),
    prisma.salaryRecord.findMany({where:{userId},select:{id:true,date:true,notes:true,netSalary:true,company:true},orderBy:{date:'desc'}}),
    prisma.bankTransaction.aggregate({where:{userId,description:{contains:'Fondos Monetarios Flexibles',mode:'insensitive'}},_sum:{amount:true},_count:true}),
-   expensesService.creditExposure(userId),
+   creditExposure,
   ]);
+  const rows=await this.movements(userId,state);
   const {plan}=settings,classified=classify(rows,plan),analysis=expenseAnalysis(classified,month,today);
   const salarySuggestion=detectSalary(classified,salaryFlags,today);
   const debtTransactionIds=new Set(classified.filter(transaction=>transaction.kind==='EXPENSE'&&debts.some(debt=>debt.schedule.some(payment=>matchesDebtPayment(debt,payment,transaction)))).map(transaction=>transaction.id));
   const inferredVariable=inferVariableMonthlySpend(classified,plan,today,debtTransactionIds);
   const forecastPlan=plan.variableMonthly>0?plan:{...plan,variableMonthly:inferredVariable.amount};
-  const candidates=detectSubscriptions(classified.filter(t=>t.date>=plusDays(today,-800)),plan,today);
+  const candidates=detectSubscriptions(classified.filter(t=>t.date>=plusDays(today,-800)&&!debtTransactionIds.has(t.id)),plan,today);
+  const subscriptionCharges=subscriptionChargesToReview(classified,plan,today,candidates);
   const flexibleBalance=flexibleFunds._count>0?round(FLEXIBLE_FUNDS_OPENING_BALANCE-Number(flexibleFunds._sum.amount??0)):0;
-  const cash=await expensesService.availability(userId,await expensesService.snapshot(userId),plan,today);
+  const cash=await expensesService.availability(userId,state,plan,today);
   const balance=cash.beforeCommitments;
   const extra:ForecastEvent[]=[],end=plusDays(today,90);
   if(plan.includeDebts)for(const debt of debts.filter(d=>d.currency==='EUR'))for(const payment of debt.schedule.filter(p=>p.installment>debt.paidPayments))extra.push({date:iso(payment.dueDate),name:debt.name,amount:-Number(payment.paymentAmount),source:'DEBT'});
@@ -84,11 +88,11 @@ export class PlanningService {
   const closings=closures.rows.map(c=>({...c,changed:c.fingerprint!==ledgerFingerprint(rows,plan,c.month)}));
   for(const c of closings.filter(c=>c.changed))issues.push({id:`closing:${c.month}:${ledgerFingerprint(rows,plan,c.month)}`,title:'Cambios después del cierre',detail:`Han cambiado movimientos o clasificaciones de ${c.month}.`,href:'/planning?tab=closing'});
   const recurring=plan.recurring.map(r=>{
-   const matched=classified.filter(t=>t.merchantKey===r.merchantKey&&t.kind==='EXPENSE'&&t.date<=today).sort((a,b)=>a.date.localeCompare(b.date));
+   const matched=classified.filter(t=>t.kind==='EXPENSE'&&t.date<=today&&matchesRecurringCharge(t,r));
    const last=matched.at(-1),previous=matched.at(-2);
    return {...r,nextDueDate:nextDueDate(r,today),lastCharge:last?{date:last.date,amount:Math.abs(last.amount)}:null,priceChange:last&&previous?round(Math.abs(last.amount)-Math.abs(previous.amount)):0};
   });
-  return {...settings,today,fingerprint:ledgerFingerprint(rows,plan,month),analysis,candidates,recurring,liquidity:{balance,creditPending:credit.amount,unknownCreditBalances:credit.unknown,reserve:plan.reserve,available:cash.available,committed:cash.committed,netWorth:worth.totalCurrentNetWorth,invested:worth.sources.portfolio,goods:worth.sources.manualAssets,debt:worth.totalLiabilities,accounts:[...banks.map(b=>({name:b.name,currency:b.currency,balance:b.balance===null?null:Number(b.balance),updatedAt:b.balanceUpdatedAt,calculated:false})),...(flexibleFunds._count>0?[{name:'Flexible Monetary Funds',currency:'EUR',balance:flexibleBalance,updatedAt:null,calculated:true}]:[])],scope:`Bancos y fondo monetario flexible, tras apartar ${credit.amount.toFixed(2)} EUR de crédito pendiente conocido. El disponible también aparta pagos sin tarjeta asociada, débitos posteriores al saldo, compromisos próximos 30 días y la reserva. Pluxee se analiza aparte.`},forecast:{...forecast(balance,forecastPlan,today,extra),assumptions:{variableMonthly:forecastPlan.variableMonthly,variableSource:plan.variableMonthly>0?'PLAN':'HISTORICAL_MEDIAN',variableEvidence:inferredVariable.months,salarySource:salarySuggestion?.schedule&&salarySuggestion.confidence!=='Baja'?'INFERRED_BANK_PAYMENTS':'NONE'}},properties:propertySummaries,
+  return {...settings,today,fingerprint:ledgerFingerprint(rows,plan,month),analysis,candidates,subscriptionCharges,recurring,liquidity:{balance,creditPending:credit.amount,unknownCreditBalances:credit.unknown,reserve:plan.reserve,available:cash.available,committed:cash.committed,netWorth:worth.totalCurrentNetWorth,invested:worth.sources.portfolio,goods:worth.sources.manualAssets,debt:worth.totalLiabilities,accounts:[...banks.map(b=>({name:b.name,currency:b.currency,balance:b.balance===null?null:Number(b.balance),updatedAt:b.balanceUpdatedAt,calculated:false})),...(flexibleFunds._count>0?[{name:'Flexible Monetary Funds',currency:'EUR',balance:flexibleBalance,updatedAt:null,calculated:true}]:[])],scope:`Bancos y fondo monetario flexible, tras apartar ${credit.amount.toFixed(2)} EUR de crédito pendiente conocido. El disponible también aparta pagos sin tarjeta asociada, débitos posteriores al saldo, compromisos próximos 30 días y la reserva. Pluxee se analiza aparte.`},forecast:{...forecast(balance,forecastPlan,today,extra),assumptions:{variableMonthly:forecastPlan.variableMonthly,variableSource:plan.variableMonthly>0?'PLAN':'HISTORICAL_MEDIAN',variableEvidence:inferredVariable.months,salarySource:salarySuggestion?.schedule&&salarySuggestion.confidence!=='Baja'?'INFERRED_BANK_PAYMENTS':'NONE'}},properties:propertySummaries,
    issues:issues.map(i=>({...i,acknowledged:plan.acknowledgedIssues.includes(i.id)})),closings,
    coverage:{firstDate:rows[0]?.date??null,lastDate:rows.at(-1)?.date??null,movements:rows.length,pending:rows.filter(t=>t.status.toLowerCase()!=='booked').length},
    salarySuggestion};

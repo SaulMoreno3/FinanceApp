@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { planSchema, recurringSchema } from './planning.schema';
-import { classify, detectSubscriptions, expenseAnalysis, forecast, inferVariableMonthlySpend, ledgerFingerprint, nextDueDate, occurrence, merchantKey, type Movement } from './planning.calculations';
+import { classify, detectSubscriptions, subscriptionChargesToReview, matchesRecurringCharge, expenseAnalysis, forecast, inferVariableMonthlySpend, ledgerFingerprint, nextDueDate, occurrence, merchantKey, type Movement } from './planning.calculations';
 const empty=()=>planSchema.parse({});
 const movement=(date:string,amount=-10,more:Partial<Movement>={}):Movement=>({id:randomUUID(),accountId:'one',date,amount,currency:'EUR',description:'Video service',merchantName:'Video service',category:'Entertainment',status:'booked',...more});
 const regular=()=>['2026-06-05','2026-07-05','2026-08-05','2026-09-05'].map(d=>movement(d));
@@ -16,11 +16,51 @@ test('does not call irregular purchases, stale subscriptions or ambiguous same-d
  assert.equal(detectSubscriptions(classify([movement('2026-07-05',-10),movement('2026-08-05',-100),movement('2026-09-05',-500)],p),p,'2026-09-09').length,0);
 });
 test('supports annual bills, price-change evidence, and per-user confirmation/dismissal',()=>{
- const p=empty(),annual=[movement('2025-09-01',-100),movement('2026-09-01',-100)];
+ const p=empty(),annual=['2025-09-01','2026-09-01'].map(day=>movement(day,-100,{category:'Suscripciones'}));
  assert.equal(detectSubscriptions(classify(annual,p),p,'2026-09-09')[0].cadence,'YEARLY');
  const rows=regular();rows[3].amount=-12;const found=detectSubscriptions(classify(rows,p),p,'2026-09-09')[0];assert.equal(found.priceChange,2);
  p.dismissedMerchants=[found.merchantKey];assert.equal(detectSubscriptions(classify(rows,p),p,'2026-09-09').length,0);
  assert.equal(detectSubscriptions(classify(rows,empty()),empty(),'2026-09-09').length,1);
+});
+test('uses a recent run and separates distinct monthly charges at the same merchant',()=>{
+ const plan=empty(),service={merchantName:'Google Workspace',category:'Suscripciones'};
+ const rows=classify([
+  movement('2026-01-02',-6.80,service),
+  ...['2026-09-02','2026-10-02','2026-11-01'].flatMap(date=>[
+   movement(date,-6.80,{...service,provisional:date==='2026-11-01'}),
+   movement(date,-24,service),
+  ]),
+  movement('2026-11-01',-40,service),
+ ],plan);
+ const detected=detectSubscriptions(rows,plan,'2026-11-26');
+ assert.deepEqual(detected.map(candidate=>[candidate.amount,candidate.count,candidate.confidence]),[[24,3,'Media'],[6.8,3,'Media']]);
+ assert.equal(detected[1].evidence.at(-1)!.provisional,true);
+ assert.deepEqual(subscriptionChargesToReview(rows,plan,'2026-11-26',detected).map(charge=>charge.amount),[40]);
+ plan.dismissedMerchants=[detected[0].merchantKey];
+ assert.deepEqual(detectSubscriptions(rows,plan,'2026-11-26').map(candidate=>candidate.amount),[6.8]);
+});
+test('combines known Netflix labels and respects the previously saved merchant key',()=>{
+ const plan=empty(),rows=regular().map((row,index)=>({
+  ...row,merchantName:index%2?'Netflix International B.v':'netflix.com',amount:-15.99,category:'Suscripciones',
+ }));
+ const classified=classify(rows,plan);
+ assert.equal(detectSubscriptions(classified,plan,'2026-09-09')[0].count,4);
+ plan.recurring=[recurringSchema.parse({id:randomUUID(),name:'Netflix',amount:15.99,kind:'SUBSCRIPTION',cadence:'MONTHLY',
+  nextDate:'2026-10-05',endDate:null,active:true,merchantKey:'EUR:netflix com'})];
+ assert.equal(detectSubscriptions(classified,plan,'2026-09-09').length,0);
+ assert.ok(classified.every(row=>matchesRecurringCharge(row,plan.recurring[0])));
+});
+test('two stable statement charges stay tentative and duplicate charges and repayments stay out',()=>{
+ const plan=empty(),today='2026-11-26';
+ const charge={merchantName:'ChatGPT',category:'Suscripciones'};
+ const rows=[movement('2026-09-16',-85.12,charge),movement('2026-10-16',-85.12,charge)];
+ const checked=detectSubscriptions(classify(rows,plan),plan,today);
+ assert.equal(checked[0].confidence,'Baja');
+ assert.equal(detectSubscriptions(classify([...rows,movement('2026-10-16',-85.12,charge)],plan),plan,today).length,0);
+ const repayments=regular().map(row=>({...row,description:'Credit card repayment',category:'Suscripciones'}));
+ assert.equal(detectSubscriptions(classify(repayments,plan),plan,'2026-09-09').length,0);
+ const coincidental=['2025-09-09','2026-09-09'].map(date=>movement(date,-20,{merchantName:'Restaurante',category:'Restaurantes'}));
+ assert.equal(detectSubscriptions(classify(coincidental,plan),plan,'2026-09-09').length,0);
 });
 test('preserves ambiguous transfer candidates, pairs matching own-account transfers and respects manual overrides',()=>{
  const outgoing=movement('2026-09-01',-100,{category:'TRANSFER'}),incoming=movement('2026-09-02',100,{accountId:'two'}),p=empty();

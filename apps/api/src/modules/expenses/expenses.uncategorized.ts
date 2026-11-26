@@ -17,6 +17,11 @@ export function uncategorizedPage<T extends Movement & {kind:string;displayCateg
   .sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
  const limit=Math.min(100,Math.max(1,filters.limit??50));
  const page=Math.min(Math.max(0,filters.page??0),Math.max(0,Math.ceil(selected.length/limit)-1));
+ const merchantCounts=new Map<string,number>();
+ for(const item of pending){
+  const key=normalizeMerchant(item.merchantName||item.description||'');
+  merchantCounts.set(key,(merchantCounts.get(key)??0)+1);
+ }
  return {
   currency:filters.currency,total:pending.length,filteredTotal:selected.length,page,limit,
   netAmount:money(-selected.reduce((n,t)=>n+t.amount,0))||0,
@@ -25,6 +30,6 @@ export function uncategorizedPage<T extends Movement & {kind:string;displayCateg
   months:[...new Set(expenses.map(t=>t.date.slice(0,7)))].sort().reverse(),
   categories:[...new Set([...rows.filter(t=>t.kind==='EXPENSE').map(t=>t.displayCategory),...extraCategories])]
    .filter(c=>c && c!=='Sin categoría' && c.length<=80).sort((a,b)=>a.localeCompare(b,'es')),
-  transactions:selected.slice(page*limit,(page+1)*limit).map(t=>({...t,sameMerchantCount:pending.filter(p=>normalizeMerchant(p.merchantName||p.description||'')===normalizeMerchant(t.merchantName||t.description||'')).length})),
+  transactions:selected.slice(page*limit,(page+1)*limit).map(t=>({...t,sameMerchantCount:merchantCounts.get(normalizeMerchant(t.merchantName||t.description||''))??0})),
  };
 }

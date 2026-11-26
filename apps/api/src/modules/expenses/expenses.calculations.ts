@@ -3,7 +3,8 @@ import { categorySuggestion } from './expenses.categories';
 
 export const cents = (n: number) => Math.round((n + Math.sign(n) * Number.EPSILON) * 100);
 export const money = (n: number) => cents(n) / 100;
-export const localDay = (date: Date | string) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(date));
+const madridDayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit' });
+export const localDay = (date: Date | string) => madridDayFormat.format(typeof date === 'string' ? new Date(date) : date);
 export const normalizeMerchant = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 // Preserve punctuation and digits: different Wallet labels must not be guessed as one card.
 export const normalizeWalletCard = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();

@@ -8,11 +8,19 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { RecurringForm, TransactionForm } from './PlanningForms';
-import { money, dateLabel, cadences, monthlyFactor, type Overview, type Plan, type Recurring, type Movement, type Candidate } from './planning.types';
+import { money, dateLabel, cadences, monthlyFactor, type Overview, type Plan, type Recurring, type Movement, type Candidate, type SubscriptionCharge } from './planning.types';
 const tabs=[['expenses','Gastos'],['subscriptions','Suscripciones'],['forecast','Previsión y reservas'],['properties','Pisos'],['pending','Pendientes'],['closing','Cierre mensual']];
 function Metric({label,value,hint}:{label:string;value:string;hint?:string}){return <div className="rounded-xl border bg-card p-5"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-2 text-2xl font-semibold tabular-nums tracking-tight">{value}</p>{hint&&<p className="mt-2 text-xs text-muted-foreground">{hint}</p>}</div>;}
 function Empty({children}:{children:ReactNode}){return <p className="rounded-xl border border-dashed px-5 py-10 text-center text-sm text-muted-foreground">{children}</p>;}
 function Panel({title,children}:{title:string;children:ReactNode}){return <section className="space-y-4 rounded-xl border p-5"><h3 className="font-medium">{title}</h3>{children}</section>;}
+function ChargeEvidence({charge}:{charge:SubscriptionCharge}) {
+ return <details className="mt-3 text-xs text-muted-foreground">
+  <summary className="cursor-pointer">Ver cobros</summary>
+  <ul className="mt-2 space-y-1">{charge.evidence.map(item=><li key={item.id}>
+   {dateLabel(item.date)} · {money(item.amount,charge.currency)}{item.provisional&&' · Provisional'}
+  </li>)}</ul>
+ </details>;
+}
 function Bars({items}:{items:{name:string;amount:number}[]}){const max=Math.max(1,...items.map(i=>i.amount));return <div className="space-y-4">{items.map(i=><div key={i.name}><div className="mb-1 flex justify-between gap-4 text-sm"><span className="min-w-0 truncate" title={i.name}>{i.name}</span><span className="shrink-0 tabular-nums">{money(i.amount)}</span></div><div className="h-1.5 rounded-full bg-muted"><div className="h-1.5 rounded-full bg-primary/70" style={{width:`${i.amount/max*100}%`}}/></div></div>)}{!items.length&&<p className="text-sm text-muted-foreground">Sin gastos registrados.</p>}</div>;}
 const freshRecurring=(today:string):Recurring=>({id:crypto.randomUUID(),name:'',amount:0,currency:'EUR',kind:'SUBSCRIPTION',cadence:'MONTHLY',nextDate:today,endDate:null,active:true,merchantKey:null,notes:''});
 const validMonth=(value:string)=>/^\d{4}-(0[1-9]|1[0-2])$/.test(value)&&value>='2000-01';
@@ -59,7 +67,7 @@ export default function PlanningPage(){
   <nav aria-label="Planificación financiera" className="flex flex-wrap gap-1 border-b pb-3">{tabs.map(([key,label])=><Button key={key} size="sm" variant={tab===key?'secondary':'ghost'} aria-pressed={tab===key} onClick={()=>setParams(previous=>{const next=new URLSearchParams(previous);next.set('tab',key);return next;})}>{label}{key==='pending'&&data&&data.issues.some(i=>!i.acknowledged)&&<span className="ml-1 rounded-full bg-muted px-1.5 text-xs">{data.issues.filter(i=>!i.acknowledged).length}</span>}</Button>)}</nav>
   {error&&<div role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm">{error}<Button className="ml-3" variant="outline" size="sm" disabled={busy||loading} onClick={()=>void load()}>Recargar datos</Button></div>}
   {notice&&<p role="status" className="flex items-center gap-2 text-sm"><Check className="h-4 w-4"/>{notice}</p>}
-  {loading?<p role="status" className="py-20 text-center text-sm text-muted-foreground">Analizando movimientos…</p>:data&&a?<>
+  {loading&&data?.analysis.month!==month?<p role="status" className="py-20 text-center text-sm text-muted-foreground">Analizando movimientos…</p>:data&&a?<>
    {tab==='expenses'&&<>
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Metric label="Gastos del mes · EUR" value={money(a.spent)} hint={a.change===null?'Sin comparación disponible':`${a.change>0?'+':''}${a.change}% frente al mismo tramo del mes anterior`}/><Metric label="Entradas bancarias · EUR" value={money(a.income)} hint="Sin traspasos detectados; puede incluir devoluciones"/><Metric label="Saldo de entradas y gastos" value={money(a.saved)} hint={a.savingRate===null?'Sin entradas para calcular el porcentaje':`${a.savingRate}% de las entradas`}/><Metric label="Suscripciones confirmadas" value={money(monthly)} hint="Equivalente mensual · EUR"/></div>
     <div className="grid gap-5 lg:grid-cols-2"><Panel title="En qué se va el dinero"><Bars items={a.categories}/></Panel><Panel title="Comercios con más gasto"><Bars items={a.merchants}/></Panel></div>
@@ -72,9 +80,23 @@ export default function PlanningPage(){
     <div className="grid gap-3 sm:grid-cols-3"><Metric label="Confirmadas y activas" value={String(active.length)}/><Metric label="Coste mensual equivalente" value={money(monthly)}/><Metric label="Coste anual equivalente" value={money(monthly*12)} hint="EUR; supone mantener los precios actuales"/></div>
     {data.recurring.filter(r=>r.kind==='SUBSCRIPTION').length===0?<Empty>Aún no has confirmado ninguna suscripción. Revisa las propuestas o añade una manualmente.</Empty>:<div className="space-y-3">{data.recurring.filter(r=>r.kind==='SUBSCRIPTION').map(r=><div key={r.id} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border p-5"><div><h4 className="font-medium">{r.name} {!r.active&&<span className="text-xs text-muted-foreground">· Inactiva</span>}</h4><p className="mt-1 text-sm text-muted-foreground">{money(r.amount,r.currency)} · {cadences[r.cadence]}{r.lastCharge&&` · Último cobro ${dateLabel(r.lastCharge.date)}`}</p><p className="mt-1 text-xs text-muted-foreground">{r.nextDueDate?`Próximo previsto: ${dateLabel(r.nextDueDate)}`:'Sin próximos cobros previstos'}</p>{r.priceChange!==0&&<p className="mt-2 text-sm">Cambio entre los últimos cobros: {r.priceChange>0?'+':''}{money(r.priceChange,r.currency)}. Revisa el importe previsto.</p>}</div><Button variant="outline" size="sm" disabled={busy} onClick={()=>setModal({kind:'recurring',value:r})}>Editar</Button></div>)}</div>}
     <Panel title={`Posibles suscripciones · ${data.candidates.length}`}>
-     {!data.candidates.length?<Empty>No hay nuevas propuestas con suficiente regularidad. Puedes añadir una aunque todavía no haya historial.</Empty>:data.candidates.map(c=><div key={c.merchantKey} className="border-b pb-5 last:border-0"><div className="flex flex-wrap items-start justify-between gap-3"><div><h4 className="font-medium">{c.name}</h4><p className="mt-1 text-sm text-muted-foreground">{money(c.amount,c.currency)} · {cadences[c.cadence]} · {c.count} cobros · Confianza {c.confidence.toLowerCase()}</p>{c.priceChange!==0&&<p className="mt-1 text-xs">Última variación: {money(c.priceChange,c.currency)}</p>}</div><div className="flex gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={()=>void save({...data.plan,dismissedMerchants:[...data.plan.dismissedMerchants,c.merchantKey]})}>Descartar</Button><Button size="sm" disabled={busy} onClick={()=>confirm(c)}>Revisar y confirmar</Button></div></div><details className="mt-3 text-xs text-muted-foreground"><summary className="cursor-pointer">Ver cobros que justifican la propuesta</summary><ul className="mt-2 space-y-1">{c.evidence.map(e=><li key={e.id}>{dateLabel(e.date)} · {money(e.amount,c.currency)}</li>)}</ul></details></div>)}
+     {!data.candidates.length?<Empty>No hay nuevas propuestas con suficiente regularidad. Puedes añadir una aunque todavía no haya historial.</Empty>:data.candidates.map(c=><div key={c.merchantKey} className="border-b pb-5 last:border-0"><div className="flex flex-wrap items-start justify-between gap-3"><div><h4 className="font-medium">{c.name}</h4><p className="mt-1 text-sm text-muted-foreground">{money(c.amount,c.currency)} · {cadences[c.cadence]} · {c.count} cobros · Confianza {c.confidence.toLowerCase()}</p>{c.priceChange!==0&&<p className="mt-1 text-xs">Última variación: {money(c.priceChange,c.currency)}</p>}</div><div className="flex gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={()=>void save({...data.plan,dismissedMerchants:[...data.plan.dismissedMerchants,c.merchantKey]})}>Descartar</Button><Button size="sm" disabled={busy} onClick={()=>confirm(c)}>Revisar y confirmar</Button></div></div><ChargeEvidence charge={c}/></div>)}
      {data.plan.dismissedMerchants.length>0&&<Button variant="ghost" size="sm" disabled={busy} onClick={()=>void save({...data.plan,dismissedMerchants:[]})}>Volver a analizar propuestas descartadas ({data.plan.dismissedMerchants.length})</Button>}
     </Panel>
+    {!!data.subscriptionCharges?.length&&<Panel title="Cargos sin una frecuencia clara">
+     <p className="text-sm text-muted-foreground">Son cargos recientes clasificados como suscripciones. Revisa los cobros para decidir cuáles quieres seguir.</p>
+     {data.subscriptionCharges.map(charge=><div key={charge.merchantKey} className="border-b pb-4 last:border-0">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+       <div><h4 className="font-medium">{charge.name}</h4><p className="mt-1 text-sm text-muted-foreground">
+        Último cargo {money(charge.amount,charge.currency)} · {dateLabel(charge.lastDate)}
+       </p></div>
+       <Button size="sm" variant="outline" disabled={busy} onClick={()=>setModal({kind:'recurring',value:{
+        ...freshRecurring(data.today),name:charge.name.slice(0,120),amount:charge.amount,currency:charge.currency,merchantKey:charge.merchantKey,
+       }})}>Revisar</Button>
+      </div>
+      <ChargeEvidence charge={charge}/>
+     </div>)}
+    </Panel>}
    </>}
    {tab==='forecast'&&<>
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Metric label="Liquidez tras apartar el crédito" value={money(data.liquidity.balance)} hint={`${money(data.liquidity.creditPending)} de tarjeta pendientes${data.liquidity.unknownCreditBalances?' · Faltan saldos por confirmar':''}`}/><Metric label="Reserva asignada" value={money(data.liquidity.reserve)}/><Metric label="Disponible tras próximos pagos" value={money(data.liquidity.available)}/><Metric label="Patrimonio neto registrado" value={money(data.liquidity.netWorth)} hint="Incluye bienes e inversiones; no es efectivo"/></div>

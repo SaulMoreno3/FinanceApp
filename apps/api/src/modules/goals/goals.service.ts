@@ -3,7 +3,7 @@ import { prisma } from '../../common/db/prisma';
 import { matchesDebtPayment } from '../debts/debt-reconciliation';
 import { expensesService } from '../expenses/expenses.service';
 import { cents, localDay, money } from '../expenses/expenses.calculations';
-import { classify, plusDays, recurringDate } from '../planning/planning.calculations';
+import { classify, matchesRecurringCharge, plusDays, recurringDate } from '../planning/planning.calculations';
 import { detectSalary } from '../planning/salary-detection';
 import { planningService } from '../planning/planning.service';
 import { calculateGoal, shiftMonth, type GoalBankMeta, type GoalEvent, type GoalTarget } from './goals.calculations';
@@ -100,7 +100,8 @@ export const goalsService = {
             if (row.kind === 'EXPENSE' && debts.some(debt => debt.schedule.some(payment => matchesDebtPayment(debt,payment,row)))) debtIds.add(row.id);
         }
         const recurring = plan.recurring.filter(record => record.active && record.currency==='EUR');
-        const recurringKeys = new Set(recurring.filter(record => record.kind!=='INCOME' && record.merchantKey).map(record => record.merchantKey!));
+        const recurringExpenses = recurring.filter(record => record.kind!=='INCOME' && record.merchantKey);
+        const recurringIds = new Set(rows.filter(row => row.kind==='EXPENSE' && recurringExpenses.some(record => matchesRecurringCharge(row,record))).map(row => row.id));
         const salaryRecurring = (record: typeof recurring[number]) => record.kind==='INCOME' &&
             (Boolean(record.merchantKey && record.merchantKey===salary?.merchantKey) || Boolean(record.salarySchedule) || /\b(n[oó]mina|salary|payroll)\b/i.test(record.name));
         const otherIncomeKeys = new Set(recurring.filter(record => record.kind==='INCOME' && !salaryRecurring(record) && record.merchantKey).map(record => record.merchantKey));
@@ -134,7 +135,7 @@ export const goalsService = {
                 }
                 const calculationSettings = {...settings,coveredExpenses:settings.coveredExpenses.map(canonicalId),oneOffExpenses:settings.oneOffExpenses.map(canonicalId)};
                 const projection = calculateGoal({
-                    settings:calculationSettings,target,today,openingCash,rows,meta,salaryIds,otherIncomeIds,debtIds,recurringKeys,events,inferredSalary,
+                    settings:calculationSettings,target,today,openingCash,rows,meta,salaryIds,otherIncomeIds,debtIds,recurringIds,events,inferredSalary,
                 });
                 const latestBank = syncResult.rows[0];
                 return {

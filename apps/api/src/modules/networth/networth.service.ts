@@ -317,7 +317,7 @@ export class NetWorthService {
         };
     }
 
-    async getSummary(userId: string) {
+    async getSummary(userId: string, creditExposure = expensesService.creditExposure(userId)) {
         // Current Net Worth: Sum of latest value of UNSOLD assets.
         // We filter assets by userId
 
@@ -368,7 +368,7 @@ export class NetWorthService {
           GROUP BY v.currency
         `;
 
-        const [summaryRes, soldRes, breakdownRes, totalsByCurrencyRes, liabilitiesRes, banksRes, portfolioRes, flexibleFundsRes] = await Promise.all([
+        const [summaryRes, soldRes, breakdownRes, totalsByCurrencyRes, liabilitiesRes, banksRes, portfolioRes, flexibleFundsRes, credit] = await Promise.all([
             pool.query(summaryQuery, [userId]),
             pool.query(countSoldQuery, [userId]),
             pool.query(breakdownQuery, [userId]),
@@ -381,13 +381,13 @@ export class NetWorthService {
             pool.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(amount), 0) AS total
                         FROM bank_transactions WHERE "userId" = $1
                         AND description ILIKE '%Fondos Monetarios Flexibles%'`, [userId]),
+            creditExposure,
         ]);
 
         const summary = summaryRes.rows[0];
         const sold = soldRes.rows[0];
 
 
-        const credit = await expensesService.creditExposure(userId);
         const totalLiabilities = parseFloat(liabilitiesRes.rows[0]?.totalLiabilities ?? '0') + credit.amount;
         const flexibleFunds = Number(flexibleFundsRes.rows[0]?.count ?? 0)>0
             ? FLEXIBLE_FUNDS_OPENING_BALANCE-Number(flexibleFundsRes.rows[0]?.total ?? 0) : 0;

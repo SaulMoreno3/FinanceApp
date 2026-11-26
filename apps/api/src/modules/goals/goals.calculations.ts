@@ -49,7 +49,7 @@ const reimbursedCategory = (comment: string) => {
 export function calculateGoal(input: {
     settings: GoalSettings; target: GoalTarget; today: string; openingCash: number; rows: GoalMovement[];
     meta: ReadonlyMap<string, GoalBankMeta>; salaryIds: ReadonlySet<string>; otherIncomeIds: ReadonlySet<string>;
-    debtIds: ReadonlySet<string>; recurringKeys: ReadonlySet<string>; events: GoalEvent[];
+    debtIds: ReadonlySet<string>; recurringIds: ReadonlySet<string>; events: GoalEvent[];
     inferredSalary: {amount: number; schedule: SalarySchedule} | null;
 }) {
     const {settings, target, today} = input;
@@ -102,7 +102,7 @@ export function calculateGoal(input: {
         const comment = normalizeMerchant(input.meta.get(row.id)?.comment ?? '');
         const cancelled = stopped.has(normalizeMerchant(label(row))) ||
             stoppedPrefixes.some(term => comment === term || comment.startsWith(term+' '));
-        if (!cancelled && !input.recurringKeys.has(row.merchantKey ?? '')) month.baseline.set(category,(month.baseline.get(category) ?? 0)-signed);
+        if (!cancelled && !input.recurringIds.has(row.id)) month.baseline.set(category,(month.baseline.get(category) ?? 0)-signed);
     }
 
     for (const month of months.values()) {
