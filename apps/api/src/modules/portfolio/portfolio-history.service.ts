@@ -100,6 +100,39 @@ export function calculateDailyReturn(
 
 export type PortfolioHistoryRange = '1D' | '1W' | '1M' | 'YTD' | '1Y' | 'MAX';
 
+type ListedTrade = {
+    instrumentId: string | null;
+    listingId: string | null;
+    side: TradeSide;
+    quantity: { toString(): string } | number;
+    currency: Currency;
+};
+
+function openTradesForHistory<T extends ListedTrade>(trades: T[]): T[] {
+    const quantities = new Map<string, number>();
+    for (const trade of trades) {
+        const instrumentId = trade.instrumentId!;
+        const direction = trade.side === TradeSide.Buy ? 1 : -1;
+        quantities.set(instrumentId, (quantities.get(instrumentId) ?? 0) + direction * Number(trade.quantity));
+    }
+    return trades.filter((trade) => (quantities.get(trade.instrumentId!) ?? 0) > EPSILON);
+}
+
+type HistoryInput = { symbol: string; name: string; asOf: string | null };
+
+export function describeHistoryEnd(inputs: HistoryInput[], snapshotAsOf: string, today: string) {
+    const missingInputs = inputs.filter((input) => input.asOf === null);
+    const availableDates = inputs.flatMap((input) => input.asOf ? [input.asOf] : []).sort();
+    const oldest = availableDates[0];
+    return {
+        availableThrough: oldest && !missingInputs.length ? (oldest < today ? oldest : today) : null,
+        limitingInputs: oldest && oldest < today && oldest === snapshotAsOf
+            ? inputs.filter((input) => input.asOf === oldest)
+            : [],
+        missingInputs,
+    };
+}
+
 export class PortfolioHistoryService {
     async needsSynchronization(userId: string): Promise<boolean> {
         const latest = await prisma.portfolioDailySnapshot.findFirst({
@@ -133,15 +166,7 @@ export class PortfolioHistoryService {
         // Historical charts must stop at the last day on which every open
         // position can actually be valued. Extending an old close through
         // today creates a convincing but fictitious flat line.
-        const openQuantities = new Map<string, number>();
-        for (const trade of trades) {
-            const direction = trade.side === TradeSide.Buy ? 1 : -1;
-            openQuantities.set(
-                trade.instrumentId!,
-                (openQuantities.get(trade.instrumentId!) ?? 0) + (direction * Number(trade.quantity)),
-            );
-        }
-        const openTrades = trades.filter((trade) => (openQuantities.get(trade.instrumentId!) ?? 0) > EPSILON);
+        const openTrades = openTradesForHistory(trades);
         const latestRequiredDates = [...new Map(openTrades.map((trade) => [trade.listingId!, trade])).values()]
             .flatMap((trade) => {
                 const latestPrice = trade.listing!.prices.at(-1);
@@ -376,6 +401,7 @@ export class PortfolioHistoryService {
     }
 
     async getHistory(userId: string, range: PortfolioHistoryRange) {
+        const now = new Date();
         const latest = await prisma.portfolioDailySnapshot.findFirst({
             where: { userId, currency: Currency.EUR },
             orderBy: { date: 'desc' },
@@ -384,10 +410,13 @@ export class PortfolioHistoryService {
         if (!latest) return null;
 
         const startDate = this.rangeStart(range, latest.date);
-        const points = await prisma.portfolioDailySnapshot.findMany({
-            where: { userId, currency: Currency.EUR, date: { gte: startDate } },
-            orderBy: { date: 'asc' },
-        });
+        const [points, marketInputs] = await Promise.all([
+            prisma.portfolioDailySnapshot.findMany({
+                where: { userId, currency: Currency.EUR, date: { gte: startDate } },
+                orderBy: { date: 'asc' },
+            }),
+            this.historyMarketInputs(userId, day(now)),
+        ]);
         // Early snapshots can legitimately be zero while the first market
         // price is still unavailable. They must not become the performance
         // baseline, otherwise Max shows a fake jump from 0 EUR.
@@ -436,8 +465,10 @@ export class PortfolioHistoryService {
         // The stored snapshot is based on daily bars. Replace only today's
         // point with live quotes when the provider has them, so the current
         // value never presents yesterday's close as today's valuation.
-        const liveValue = await this.getLiveMarketValue(userId, latest.id);
-        if (liveValue !== null && chartPoints.length > 1 && canOverlayLiveValue(latest.date)) {
+        const liveValue = chartPoints.length > 1 && canOverlayLiveValue(latest.date, now)
+            ? await this.getLiveMarketValue(userId, latest.id)
+            : null;
+        if (liveValue !== null) {
             const lastPoint = chartPoints[chartPoints.length - 1];
             const previousPoint = chartPoints[chartPoints.length - 2];
             const previousMarketValue = previousPoint.marketValue;
@@ -494,9 +525,43 @@ export class PortfolioHistoryService {
                 ageDays: historyAgeDays,
                 snapshotAsOf: dayKey(latest.date),
                 oldestPriceAsOf: dayKey(oldestPositionPrice),
+                ...describeHistoryEnd(marketInputs, chartPoints.at(-1)?.date ?? dayKey(latest.date), dayKey(now)),
             },
             points: chartPoints,
         };
+    }
+
+    private async historyMarketInputs(userId: string, through: Date): Promise<HistoryInput[]> {
+        const trades = await prisma.stockTrade.findMany({
+            where: { userId, instrumentId: { not: null }, listingId: { not: null } },
+            select: { instrumentId: true, listingId: true, side: true, quantity: true, currency: true },
+        });
+        const openTrades = openTradesForHistory(trades);
+        if (!openTrades.length) return [];
+        const listingIds = [...new Set(openTrades.map((trade) => trade.listingId!))];
+        const needsFx = openTrades.some((trade) => trade.currency === Currency.USD);
+        const [listings, fx] = await Promise.all([
+            prisma.marketListing.findMany({
+                where: { id: { in: listingIds } },
+                select: {
+                    ticker: true,
+                    instrument: { select: { name: true, isin: true } },
+                    prices: { where: { date: { lte: through } }, select: { date: true }, orderBy: { date: 'desc' }, take: 1 },
+                },
+            }),
+            needsFx ? prisma.marketFxRate.findFirst({
+                where: { baseCurrency: Currency.USD, quoteCurrency: Currency.EUR, date: { lte: through } },
+                select: { date: true },
+                orderBy: { date: 'desc' },
+            }) : null,
+        ]);
+        const inputs = listings.map((listing) => ({
+            symbol: listing.instrument.isin ?? listing.ticker,
+            name: listing.instrument.name,
+            asOf: listing.prices[0] ? dayKey(listing.prices[0].date) : null,
+        }));
+        if (needsFx) inputs.push({ symbol: 'USD/EUR', name: 'Cambio USD/EUR', asOf: fx ? dayKey(fx.date) : null });
+        return inputs;
     }
 
     private async getLiveMarketValue(userId: string, snapshotId: string): Promise<number | null> {

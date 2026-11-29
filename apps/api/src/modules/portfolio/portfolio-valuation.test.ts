@@ -39,6 +39,14 @@ test('never publishes a deceptively incomplete total', () => {
     assert.deepEqual(result.missingSymbols, ['STOCK']);
 });
 
+test('keeps the native quote date when a missing FX rate prevents a EUR valuation', () => {
+    const stock = { price: 100, currency: 'USD', asOf: '2026-11-27T18:00:00Z', source: 'yahoo' as const };
+    const result = calculatePortfolioValuation(holdings.slice(1), { STOCK: stock });
+    assert.equal(result.totalMarketValue, null);
+    assert.equal(result.positions.STOCK, undefined);
+    assert.deepEqual(result.nativeQuotes.STOCK, stock);
+});
+
 test('marks old provider quotes as stale', () => {
     const result = calculatePortfolioValuation(holdings.slice(0, 1), {
         FUND: { price: 12, currency: 'EUR', asOf: '2026-10-01T00:00:00Z', source: 'eodhd' },

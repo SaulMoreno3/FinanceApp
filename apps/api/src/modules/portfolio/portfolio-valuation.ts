@@ -25,6 +25,7 @@ export type PortfolioValuation = {
     missingSymbols: string[];
     sources: Array<'yahoo' | 'eodhd'>;
     positions: Record<string, ValuedPosition>;
+    nativeQuotes: Record<string, PriceQuote>;
 };
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
@@ -50,6 +51,7 @@ export function calculatePortfolioValuation(
     const usdEur = quotes['USDEUR=X'];
     const missingSymbols: string[] = [];
     const positions: Record<string, ValuedPosition> = {};
+    const nativeQuotes: Record<string, PriceQuote> = {};
     const sourceSet = new Set<'yahoo' | 'eodhd'>();
     const dates: Date[] = [];
     let totalMarketValue = 0;
@@ -58,6 +60,7 @@ export function calculatePortfolioValuation(
 
     for (const holding of openHoldings) {
         const quote = quotes[holding.symbol];
+        if (quote && quote.price > 0) nativeQuotes[holding.symbol] = quote;
         if (!quote || quote.price <= 0 || (quote.currency === 'USD' && (!usdEur || usdEur.price <= 0))) {
             missingSymbols.push(holding.symbol);
             continue;
@@ -134,5 +137,6 @@ export function calculatePortfolioValuation(
         missingSymbols,
         sources: [...sourceSet].sort(),
         positions,
+        nativeQuotes,
     };
 }

@@ -29,6 +29,9 @@ export type PriceQuote = {
     source: "yahoo" | "eodhd";
 };
 
+const marketDateFormatter = new Intl.DateTimeFormat("es-ES", { dateStyle: "medium", timeZone: "Europe/Madrid" });
+export const formatMarketDate = (value: string) => marketDateFormatter.format(new Date(value));
+
 export type ValuedPosition = {
     symbol: string;
     quote: PriceQuote;
@@ -51,6 +54,7 @@ export type PortfolioValuation = {
     missingSymbols: string[];
     sources: Array<"yahoo" | "eodhd">;
     positions: Record<string, ValuedPosition>;
+    nativeQuotes?: Record<string, PriceQuote>;
 };
 
 export interface PortfolioSummary {

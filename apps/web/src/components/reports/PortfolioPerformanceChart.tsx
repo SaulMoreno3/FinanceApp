@@ -4,6 +4,7 @@ import { AlertTriangle, DatabaseZap, LoaderCircle, RefreshCw, X } from "lucide-r
 import { fetchAPI } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { formatMarketDate } from "@/components/portfolio/portfolio.types";
 
 const ranges = ["1D", "1W", "1M", "YTD", "1Y", "MAX"] as const;
 type HistoryRange = typeof ranges[number];
@@ -33,11 +34,38 @@ type PortfolioHistory = {
         ageDays: number;
         snapshotAsOf: string;
         oldestPriceAsOf: string | null;
+        availableThrough?: string | null;
+        limitingInputs?: { symbol: string; name: string }[];
+        missingInputs?: { symbol: string; name: string }[];
     };
     points: HistoryPoint[];
 };
 
 type PointerEvent = { activeLabel?: string | number };
+
+function HistoryCoverage({ quality }: { quality: PortfolioHistory["dataQuality"] }) {
+    const limiting = quality.limitingInputs ?? [];
+    const missing = quality.missingInputs ?? [];
+    const newerData = quality.availableThrough && quality.availableThrough > quality.snapshotAsOf;
+    const delayed = quality.status !== "fresh";
+    if (!delayed && !limiting.length && !missing.length && !newerData) return null;
+    const names = new Intl.ListFormat("es-ES");
+    return (
+        <div className={`mt-5 border-l-2 px-3 py-1.5 text-xs ${delayed || missing.length ? "border-amber-500" : "border-border"}`}>
+            <p className="font-medium">Histórico calculado hasta el {formatMarketDate(quality.snapshotAsOf)}</p>
+            {!!limiting.length && <p className="mt-1 text-muted-foreground">
+                La fecha está limitada por {names.format(limiting.map(input =>
+                    input.name.includes(input.symbol) ? input.name : `${input.name} (${input.symbol})`))}.
+            </p>}
+            {newerData && <p className="mt-1 text-muted-foreground">
+                Ya hay datos de mercado hasta el {formatMarketDate(quality.availableThrough!)}. El histórico está pendiente de recalcular.
+            </p>}
+            {!!missing.length && <p className="mt-1 text-muted-foreground">
+                Datos diarios pendientes para {names.format(missing.map(input => input.name))}.
+            </p>}
+        </div>
+    );
+}
 
 const euros = new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR", maximumFractionDigits: 2 });
 const signedEuros = (value: number) => `${value >= 0 ? "+" : ""}${euros.format(value)}`;
@@ -165,12 +193,7 @@ export function PortfolioPerformanceChart() {
                 </div>
             </div>
 
-            {history && history.dataQuality.status !== "fresh" && (
-                <div className="mt-5 flex items-start gap-2 border-l-2 border-amber-500 px-3 py-1.5 text-xs">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
-                    <span>Histórico {history.dataQuality.status === "stale" ? "desactualizado" : "con retraso"}: el último snapshot tiene {history.dataQuality.ageDays} días. La gráfica no finge datos posteriores.</span>
-                </div>
-            )}
+            {history && <HistoryCoverage quality={history.dataQuality}/>}
 
             {error ? (
                 <div className="mt-6 flex min-h-72 flex-col items-center justify-center border border-dashed border-border text-center">

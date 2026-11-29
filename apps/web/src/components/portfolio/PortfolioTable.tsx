@@ -6,7 +6,7 @@ import {
     TableHeader,
     TableRow,
 } from "@/components/ui/table";
-import type { Holding, PortfolioValuation } from "@/components/portfolio/portfolio.types";
+import { formatMarketDate, type Holding, type PortfolioValuation } from "@/components/portfolio/portfolio.types";
 import { Link } from "react-router-dom";
 
 const euros = new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR", maximumFractionDigits: 2 });
@@ -31,12 +31,13 @@ function Result({ value, percent }: { value: number | null; percent?: number | n
 export function PortfolioTable({ holdings, valuation }: { holdings: Holding[]; valuation: PortfolioValuation }) {
     return (
         <div className="overflow-x-auto">
-            <Table className="min-w-[820px]">
+            <Table className="min-w-[960px]">
                 <TableHeader>
                     <TableRow className="hover:bg-transparent">
                         <TableHead>Activo</TableHead>
                         <TableHead className="text-right">Unidades</TableHead>
                         <TableHead className="text-right">Último precio</TableHead>
+                        <TableHead className="text-right">Fecha de cotización</TableHead>
                         <TableHead className="text-right">Valor en EUR</TableHead>
                         <TableHead className="text-right">Coste en EUR</TableHead>
                         <TableHead className="text-right">Resultado</TableHead>
@@ -45,9 +46,7 @@ export function PortfolioTable({ holdings, valuation }: { holdings: Holding[]; v
                 <TableBody>
                     {holdings.map((holding) => {
                         const position = valuation.positions[holding.symbol];
-                        const quoteDate = position?.quote.asOf
-                            ? new Intl.DateTimeFormat("es-ES", { dateStyle: "medium" }).format(new Date(position.quote.asOf))
-                            : null;
+                        const quote = position?.quote ?? valuation.nativeQuotes?.[holding.symbol];
                         return (
                             <TableRow key={holding.symbol}>
                                 <TableCell className="py-4">
@@ -60,8 +59,12 @@ export function PortfolioTable({ holdings, valuation }: { holdings: Holding[]; v
                                 </TableCell>
                                 <TableCell className="text-right tabular-nums">{holding.remainingShares.toLocaleString("es-ES", { maximumFractionDigits: 6 })}</TableCell>
                                 <TableCell className="text-right tabular-nums">
-                                    {position ? nativeMoney(position.quote.price, position.quote.currency) : <span className="text-muted-foreground">Sin cotización</span>}
-                                    {position && <div className="mt-0.5 text-[11px] text-muted-foreground">{position.quote.source.toUpperCase()} / {quoteDate ?? "sin fecha"}</div>}
+                                    {quote ? nativeMoney(quote.price, quote.currency) : <span className="text-muted-foreground">Sin cotización</span>}
+                                </TableCell>
+                                <TableCell className="text-right whitespace-nowrap">
+                                    {quote?.asOf ? <time dateTime={quote.asOf} className="tabular-nums">{formatMarketDate(quote.asOf)}</time> :
+                                        <span className="text-muted-foreground">Sin fecha</span>}
+                                    {quote && <div className="mt-0.5 text-xs text-muted-foreground">{quote.source.toUpperCase()}</div>}
                                 </TableCell>
                                 <TableCell className="text-right font-medium tabular-nums">{position ? euros.format(position.marketValueEur) : "-"}</TableCell>
                                 <TableCell className="text-right text-muted-foreground tabular-nums">{position?.costBasisEur == null ? "-" : euros.format(position.costBasisEur)}</TableCell>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calculateBuyAccounting, calculateDailyPerformance, calculateDailyReturn, canOverlayLiveValue } from './portfolio-history.service';
+import { calculateBuyAccounting, calculateDailyPerformance, calculateDailyReturn, canOverlayLiveValue, describeHistoryEnd } from './portfolio-history.service';
 
 test('keeps transferred tax basis separate from subscription cash flow', () => {
     const accounting = calculateBuyAccounting(2_419.54, 0, 1, 2_196.77);
@@ -34,4 +34,26 @@ test('includes transaction fees as negative performance', () => {
 test('never attributes a live quote to an older historical date', () => {
     assert.equal(canOverlayLiveValue(new Date('2026-11-02T00:00:00Z'), new Date('2026-11-04T12:00:00Z')), false);
     assert.equal(canOverlayLiveValue(new Date('2026-11-04T00:00:00Z'), new Date('2026-11-04T23:59:59Z')), true);
+});
+
+test('identifies the input limiting the chart from source dates, including a tied FX rate', () => {
+    const fund = { symbol: 'FUND', name: 'Index fund', asOf: '2026-11-25' };
+    const equity = { symbol: 'STOCK', name: 'Stock', asOf: '2026-11-27' };
+    const fx = { symbol: 'USD/EUR', name: 'Cambio USD/EUR', asOf: '2026-11-25' };
+    assert.deepEqual(describeHistoryEnd([fund, equity, fx], '2026-11-25', '2026-11-29'), {
+        availableThrough: '2026-11-25', limitingInputs: [fund, fx], missingInputs: [],
+    });
+    assert.deepEqual(describeHistoryEnd([equity], '2026-11-25', '2026-11-29'), {
+        availableThrough: '2026-11-27', limitingInputs: [], missingInputs: [],
+    });
+    assert.deepEqual(describeHistoryEnd([equity], '2026-11-27', '2026-11-27').limitingInputs, []);
+});
+
+test('keeps missing daily prices separate from dated inputs', () => {
+    const fund = { symbol: 'FUND', name: 'Index fund', asOf: null };
+    const equity = { symbol: 'STOCK', name: 'Stock', asOf: '2026-11-27' };
+    const result = describeHistoryEnd([fund, equity], '2026-11-25', '2026-11-29');
+    assert.equal(result.availableThrough, null);
+    assert.deepEqual(result.limitingInputs, []);
+    assert.deepEqual(result.missingInputs, [fund]);
 });

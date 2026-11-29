@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, RefreshCw } from "lucide-react";
 import { fetchAPI } from "@/lib/api";
-import type { PortfolioSummary } from "@/components/portfolio/portfolio.types";
+import { formatMarketDate, type PortfolioSummary } from "@/components/portfolio/portfolio.types";
 import { PortfolioSummaryCards, PortfolioSummarySkeleton } from "@/components/portfolio/PortfolioSummaryCards";
 import { ClosedPositionsTable, PortfolioTable } from "@/components/portfolio/PortfolioTable";
 import { TableSkeleton } from "@/components/common/TableSkeleton";
@@ -19,25 +19,25 @@ function ValuationStatus({ summary }: { summary: PortfolioSummary }) {
     const { valuation } = summary;
     const complete = valuation.status === "fresh";
     const date = valuation.asOf
-        ? new Intl.DateTimeFormat("es-ES", { dateStyle: "medium" }).format(new Date(valuation.asOf))
+        ? formatMarketDate(valuation.asOf)
         : "sin fecha disponible";
     const sources = valuation.sources.map((source) => source.toUpperCase()).join(" + ") || "sin fuente";
     const message = valuation.status === "partial"
         ? `Valoración incompleta: faltan ${valuation.missingSymbols.join(", ")}.`
         : valuation.status === "unavailable"
             ? "No se ha podido obtener ninguna cotización actual."
-            : valuation.status === "stale"
-                ? `Las cotizaciones tienen ${valuation.ageDays} días de antigüedad.`
-                : valuation.status === "delayed"
-                    ? `Las cotizaciones tienen ${valuation.ageDays} días de antigüedad.`
-                    : "Todas las posiciones abiertas tienen cotización.";
+            : valuation.status === "stale" || valuation.status === "delayed"
+                ? `El dato más antiguo utilizado tiene ${valuation.ageDays} días.`
+                : "Todas las posiciones abiertas tienen cotización.";
 
     return (
         <div className={`flex items-start gap-3 border-l-2 px-3 py-2 text-sm ${complete ? "border-emerald-500" : "border-amber-500"}`}>
             {complete ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" /> : <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />}
             <div>
                 <p className="font-medium">{message}</p>
-                <p className="mt-0.5 text-xs text-muted-foreground">Datos a {date} / fuentes: {sources}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                    Fecha más antigua · {date} · {sources} · <a href="#posiciones-abiertas" className="underline underline-offset-2">Ver fechas por posición</a>
+                </p>
             </div>
         </div>
     );
@@ -109,7 +109,7 @@ export default function PortfolioPage() {
 
                     <PortfolioPerformanceChart />
 
-                    <section>
+                    <section id="posiciones-abiertas" className="scroll-mt-6">
                         <div className="mb-4 flex items-baseline justify-between border-b border-border pb-3">
                             <h2 className="text-xl font-semibold tracking-tight">Posiciones abiertas</h2>
                             <span className="text-xs text-muted-foreground">{openHoldings.length} activos</span>
