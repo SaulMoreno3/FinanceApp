@@ -1,6 +1,7 @@
 packages:
   - apps/web
   - apps/api
+  - apps/finance-mcp
   - apps/electron-desktop
   - apps/tauri-desktop
 
